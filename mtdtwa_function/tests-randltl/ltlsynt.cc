@@ -35,28 +35,6 @@ static std::string read_all_from_fd(int fd) {
     return output;
 }
 
-// Parses ltlsynt --csv output to extract total_time (in seconds), returns ms.
-// CSV format: header line, then data line with total_time at column index 4.
-static double parse_csv_total_time(const std::string& csv_output) {
-    // Find the data line (second line)
-    auto nl = csv_output.find('\n');
-    if (nl == std::string::npos) return -1;
-    std::string data_line = trim(csv_output.substr(nl + 1));
-    if (data_line.empty()) return -1;
-
-    // total_time is the 5th field (index 4)
-    std::istringstream iss(data_line);
-    std::string field;
-    for (int i = 0; i <= 4; ++i) {
-        if (!std::getline(iss, field, ',')) return -1;
-    }
-    try {
-        return std::stod(field) * 1000.0; // seconds -> ms
-    } catch (...) {
-        return -1;
-    }
-}
-
 struct RawLtlSyntOutput {
     std::string stdout_text;
     std::string stderr_text;
@@ -266,7 +244,8 @@ SynthesisResult solve_with_ltlsynt(
         return result;
     }
     SynthesisResult result = parse_ltlsynt_output(formula, raw.stdout_text, opts.realizability_only);
-    result.internal_time_ms = parse_csv_total_time(raw.stderr_text);
+    result.stats = parse_ltlsynt_csv(raw.stderr_text);
+    result.internal_time_ms = result.stats.ms("total_time");
     return result;
 }
 
@@ -300,7 +279,8 @@ std::vector<SynthesisResult> solve_with_ltlsynt(
             continue;
         }
         SynthesisResult result = parse_ltlsynt_output(formula, raw.stdout_text, opts.realizability_only);
-        result.internal_time_ms = parse_csv_total_time(raw.stderr_text);
+        result.stats = parse_ltlsynt_csv(raw.stderr_text);
+        result.internal_time_ms = result.stats.ms("total_time");
         results.push_back(std::move(result));
     }
 

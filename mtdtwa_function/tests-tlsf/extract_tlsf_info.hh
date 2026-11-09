@@ -1,4 +1,5 @@
 #pragma once
+#include "../tests-common/ltlsynt_csv.hh"
 #include <array>
 #include <cstdio>
 #include <iostream>
@@ -33,10 +34,20 @@ struct LtlsyntTlsfResult {
     LtlsyntVerdict verdict = LtlsyntVerdict::Error;
     std::string mealy_formula;  // formula after syfco's conversion to Mealy
     std::string raw_output;
+    std::string command;        // shell command that was run
+    // ltlsynt's own timing and size statistics (from --csv); see
+    // tests-common/ltlsynt_csv.hh.  stats.ok is false if ltlsynt did not
+    // finish (timeout, crash).
+    LtlsyntCsv stats;
+    // Wall clock of the whole syfco | ltlsynt pipeline, including process
+    // start-up and syfco: an upper bound, not comparable to in-process times.
+    double process_ms = -1;
 };
 
+// extra_opts are appended to the ltlsynt command line (e.g. "--algo=acd").
 LtlsyntTlsfResult ltlsynt_tlsf_realizability(const std::string& tlsfFilePath,
                                              const TlsfInfo& info,
-                                             unsigned timeout_seconds);
+                                             unsigned timeout_seconds,
+                                             const std::string& extra_opts = "");
 
 const char* to_string(LtlsyntVerdict v);

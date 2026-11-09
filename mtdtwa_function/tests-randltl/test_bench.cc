@@ -21,7 +21,8 @@ spot::twa_graph_ptr generate_automata(
     const std::string& formula,
     const std::vector<std::string>& inputs,
     const std::vector<std::string>& outputs,
-    bool mealy_semantics=true
+    bool mealy_semantics=true,
+    double* translate_ms=nullptr   // if set: time of trans.run() only
 ) {
     spot::bdd_dict_preorder dict;
     std::unordered_set<spot::formula> come_first;
@@ -44,7 +45,12 @@ spot::twa_graph_ptr generate_automata(
     spot::translator trans(dict);
     trans.set_type(spot::postprocessor::Generic);
     trans.set_pref(spot::postprocessor::Deterministic | spot::postprocessor::Complete);
-    return trans.run(f);
+    auto t0 = std::chrono::steady_clock::now();
+    spot::twa_graph_ptr aut = trans.run(f);
+    if (translate_ms)
+        *translate_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+    return aut;
 }
 
 struct BenchResult {
@@ -53,8 +59,18 @@ struct BenchResult {
     std::string acceptance;
     bool ltlsynt_realizable = false;
     bool swa_realizable = false;
+    // Comparable totals (wall clock, ms, measured in-process):
+    //   ltlsynt_ms = ltlsynt's own total_time (from --csv): everything from
+    //                the parsed formula to the verdict, incl. translation.
+    //   swa_ms     = translation (trans.run) + SolveAutEL_swa.
+    // Formula parsing and process start-up are excluded on both sides.
+    // (Before 2026-11, swa_ms covered SolveAutEL_swa only; such CSVs have
+    // the columns ltlsynt_ms/swa_ms instead of *_total_ms.)
     double ltlsynt_ms = -1;
     double swa_ms = -1;
+    double translate_ms = -1;
+    SwaSolveStats swa;            // MTDSWA sub-timings and sizes
+    LtlsyntCsv ltlsynt;           // ltlsynt sub-timings and sizes
     bool match = true;
     bool error = false;
     std::string error_msg;
@@ -123,6 +139,24 @@ int main(int argc, char const *argv[])
     std::vector<BenchResult> results;
     results.reserve(formulas.size());
 
+    // Untimed warm-up: the first translation/solve in a process pays one-time
+    // costs (first use of BDD tables and Spot's caches, page faults), which
+    // would otherwise be charged to whichever formula comes first.  Note the
+    // remaining asymmetry: MTDSWA runs warm in this process, while ltlsynt
+    // starts a fresh process for every formula (its timer starts after
+    // start-up, but its first translation is still cold), so differences
+    // below about 1 ms are not meaningful.  The TLSF suite
+    // (tests-tlsf/scripts/run_suite.sh) runs both sides cold.
+    if (!formulas.empty()) {
+        try {
+            spot::twa_graph_ptr warm = generate_automata(
+                formulas.front(), synt_opts.inputs, synt_opts.outputs);
+            (void) SolveAutEL_swa(warm, synt_opts.outputs);
+        } catch (...) {
+            // Ignore: the real run reports any error for this formula.
+        }
+    }
+
     int mismatches = 0;
     int errors = 0;
 
@@ -147,21 +181,21 @@ int main(int argc, char const *argv[])
         br.ltlsynt_ms = ltlsynt_res.internal_time_ms;
         br.ltlsynt_realizable = ltlsynt_res.realizable;
 
-        // --- Build automaton ---
-        spot::twa_graph_ptr automaton = generate_automata(formula, synt_opts.inputs, synt_opts.outputs);
-        br.num_states = automaton->num_states();
-        {
-            std::ostringstream acc_ss;
-            acc_ss << automaton->get_acceptance();
-            br.acceptance = acc_ss.str();
-        }
+        br.ltlsynt = ltlsynt_res.stats;
 
-        // --- Time SolveAutEL_swa ---
+        // --- MTDSWA: translation + SolveAutEL_swa, timed in parts ---
         try {
-            auto t2 = std::chrono::high_resolution_clock::now();
-            StateSet w_partition_swa = SolveAutEL_swa(automaton, synt_opts.outputs);
-            auto t3 = std::chrono::high_resolution_clock::now();
-            br.swa_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
+            spot::twa_graph_ptr automaton = generate_automata(
+                formula, synt_opts.inputs, synt_opts.outputs, true, &br.translate_ms);
+            br.num_states = automaton->num_states();
+            {
+                std::ostringstream acc_ss;
+                acc_ss << automaton->get_acceptance();
+                br.acceptance = acc_ss.str();
+            }
+
+            StateSet w_partition_swa = SolveAutEL_swa(automaton, synt_opts.outputs, &br.swa);
+            br.swa_ms = br.translate_ms + br.swa.total_ms;
 
             int starting_state = 0;
             br.swa_realizable = w_partition_swa.count(starting_state) > 0;
@@ -196,9 +230,16 @@ int main(int argc, char const *argv[])
     }
 
     // --- Write CSV ---
+    // Timing columns are comparable totals and their parts; see BenchResult.
     std::ofstream csv(csv_path);
     csv << "formula,num_states,acceptance,ltlsynt_realizable,swa_realizable,"
-        << "ltlsynt_ms,swa_ms,speedup,match,error,error_msg\n";
+        << "ltlsynt_total_ms,mtdswa_total_ms,speedup,"
+        << "m_translate_ms,m_sbacc_ms,m_setup_ms,m_build_ms,m_zielonka_ms,m_solve_ms,m_attractor_ms,"
+        << "l_trans_ms,l_split_ms,l_todpa_ms,l_solve_ms,"
+        << "mtdswa_roots,acc_sets,zielonka_nodes,recursive_calls,attractor_calls,"
+        << "attractor_rounds,quantify_calls,"
+        << "l_algo,l_subspecs,l_max_trans_states,l_max_game_states,"
+        << "match,error,error_msg\n";
     for (const auto& r : results) {
         // Escape formula for CSV (wrap in quotes, escape inner quotes)
         std::string escaped = r.formula;
@@ -206,6 +247,8 @@ int main(int argc, char const *argv[])
             escaped.insert(pos, 1, '"');
 
         double speedup = (r.swa_ms > 0 && r.ltlsynt_ms > 0) ? r.ltlsynt_ms / r.swa_ms : 0;
+        const SwaSolveStats& w = r.swa;
+        const LtlsyntCsv& l = r.ltlsynt;
         csv << "\"" << escaped << "\","
             << r.num_states << ","
             << "\"" << r.acceptance << "\","
@@ -215,6 +258,17 @@ int main(int argc, char const *argv[])
             << r.ltlsynt_ms << ","
             << r.swa_ms << ","
             << std::setprecision(4) << speedup << ","
+            << std::setprecision(3)
+            << r.translate_ms << "," << w.sbacc_ms << "," << w.setup_ms << ","
+            << w.build_ms << "," << w.zielonka_ms << "," << w.solve_ms << ","
+            << w.attractor_ms << ","
+            << l.ms("sum_trans_time") << "," << l.ms("sum_split_time") << ","
+            << l.ms("sum_todpa_time") << "," << l.ms("sum_solve_time") << ","
+            << w.mtdswa_roots << "," << w.acc_sets << "," << w.zielonka_nodes << ","
+            << w.recursive_calls << "," << w.attractor_calls << ","
+            << w.attractor_rounds << "," << w.quantify_calls << ","
+            << l.get("algo") << "," << l.get("subspecs") << ","
+            << l.get("max_trans_states") << "," << l.get("max_game_states") << ","
             << (r.match ? "true" : "false") << ","
             << (r.error ? "true" : "false") << ","
             << "\"" << r.error_msg << "\"\n";
@@ -257,7 +311,7 @@ int main(int argc, char const *argv[])
 
         std::cout << std::fixed << std::setprecision(2);
         std::cout << "Realizable:        " << realizable_count << "/" << results.size() << "\n";
-        std::cout << "\n--- Timing (ms) ---\n";
+        std::cout << "\n--- Timing (ms, comparable: ltlsynt total_time vs. translation + SolveAutEL_swa) ---\n";
         std::cout << "                   ltlsynt        swa\n";
         std::cout << "  Total:      " << std::setw(10) << ltlsynt_total
                   << "  " << std::setw(10) << swa_total << "\n";
@@ -280,6 +334,30 @@ int main(int argc, char const *argv[])
 
         std::cout << "\nOverall speedup (total time): "
                   << std::setprecision(2) << ltlsynt_total / swa_total << "x\n";
+
+        // Where the time goes, summed over all non-error formulas.
+        double tr = 0, sb = 0, se = 0, bu = 0, zi = 0, so = 0, at = 0;
+        double lt = 0, ls = 0, lp = 0, lv = 0;
+        for (const auto& r : results) {
+            if (r.error) continue;
+            tr += r.translate_ms; sb += r.swa.sbacc_ms; se += r.swa.setup_ms;
+            bu += r.swa.build_ms; zi += r.swa.zielonka_ms; so += r.swa.solve_ms;
+            at += r.swa.attractor_ms;
+            auto pos = [](double x) { return x < 0 ? 0.0 : x; };
+            lt += pos(r.ltlsynt.ms("sum_trans_time")); ls += pos(r.ltlsynt.ms("sum_split_time"));
+            lp += pos(r.ltlsynt.ms("sum_todpa_time")); lv += pos(r.ltlsynt.ms("sum_solve_time"));
+        }
+        auto pct = [](double a, double b) { return b > 0 ? 100.0 * a / b : 0.0; };
+        std::cout << std::setprecision(1)
+                  << "\nWhere MTDSWA time goes:  translate " << pct(tr, swa_total)
+                  << "%  sbacc " << pct(sb, swa_total) << "%  setup " << pct(se, swa_total)
+                  << "%  build " << pct(bu, swa_total) << "%  zielonka " << pct(zi, swa_total)
+                  << "%  solve " << pct(so, swa_total) << "% (attractors "
+                  << pct(at, swa_total) << "%)\n"
+                  << "Where ltlsynt time goes: trans " << pct(lt, ltlsynt_total)
+                  << "%  split " << pct(ls, ltlsynt_total) << "%  todpa " << pct(lp, ltlsynt_total)
+                  << "%  solve " << pct(lv, ltlsynt_total) << "%  other "
+                  << pct(ltlsynt_total - lt - ls - lp - lv, ltlsynt_total) << "%\n";
     }
 
     std::cout << "\nCSV results written to: " << csv_path << "\n";

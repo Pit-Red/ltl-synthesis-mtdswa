@@ -4,6 +4,7 @@
 #include <spot/twaalgos/dot.hh>
 #include <spot/twaalgos/translate.hh>
 #include <spot/twaalgos/zlktree.hh>
+#include <spot/misc/optionmap.hh>
 #include <spot/twaalgos/dot.hh>
 #include <iostream>
 #include <fstream>
@@ -13,6 +14,8 @@
 #include <regex>
 #include <string>
 #include <unordered_set>
+#include <chrono>
+#include <iomanip>
 
 // bool extract_status_from_tlsf_file(const std::string& path) {
 //     std::ifstream in(path);
@@ -54,35 +57,80 @@ static void save_zl_tree_png(const spot::twa_graph_ptr& aut) {
     std::remove(dot_path.c_str());
 }
 
-// Exit codes: 0 = MTDSWA agrees with ltlsynt, 1 = MISMATCH,
-//             2 = inconclusive (error, timeout, or ltlsynt not run).
+using Clock = std::chrono::steady_clock;
+static double ms_since(Clock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+}
+
+// Timing/statistics lines have the form "time.<side>.<key>_ms: <value>" or
+// "stat.<side>.<key>: <value>" so that scripts can grep them.  All times
+// are wall clock in milliseconds, measured inside the process.
+static void print_time(const char* key, double ms) {
+    std::cout << "time." << key << "_ms: " << std::fixed << std::setprecision(3)
+              << ms << std::defaultfloat << "\n";
+}
+template <class T>
+static void print_stat(const char* key, const T& v) {
+    std::cout << "stat." << key << ": " << v << "\n";
+}
+
+static void print_usage(const char* prog) {
+    std::cerr <<
+        "Usage: " << prog << " <file.tlsf> [options]\n"
+        "  --no-ltlsynt              run MTDSWA only\n"
+        "  --ltlsynt-only            run the ltlsynt reference only\n"
+        "  --ltlsynt-timeout=SECS    time limit for ltlsynt (default 60)\n"
+        "  --ltlsynt-opts='OPTS'     extra ltlsynt options, e.g. '--algo=acd'\n"
+        "  --trans-opts='OPTS'       Spot translator options for MTDSWA's translation,\n"
+        "                            e.g. 'simul=0,tls-impl=1' (ltlsynt's settings)\n"
+        "  --png                     write img/zl_tree.png\n"
+        "\n"
+        "Timing (wall clock, ms, in-process):\n"
+        "  time.mtdswa.total_ms = translate + sbacc + setup + build + zielonka + solve.\n"
+        "    It excludes syfco and formula parsing (reported separately), as\n"
+        "    ltlsynt's own total excludes process start-up and parsing.\n"
+        "  time.ltlsynt.total_ms is ltlsynt's self-reported total_time (--csv).\n"
+        "\n"
+        "Exit codes: both sides: 0 = MATCH, 1 = MISMATCH, 2 = inconclusive.\n"
+        "            one side only: 0 = verdict produced, 2 = error/timeout.\n";
+}
+
 int main(int argc, char const *argv[])
 {
     std::string path;
     bool png = false;
+    bool run_mtdswa = true;
     bool run_ltlsynt = true;
     unsigned ltlsynt_timeout = 60;
+    std::string ltlsynt_opts;
+    std::string trans_opts;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--png") png = true;
         else if (a == "--no-ltlsynt") run_ltlsynt = false;
+        else if (a == "--ltlsynt-only") run_mtdswa = false;
         else if (a.rfind("--ltlsynt-timeout=", 0) == 0)
             ltlsynt_timeout = std::stoul(a.substr(18));
-        else if (path.empty()) path = a;
-        else { path.clear(); break; }
+        else if (a.rfind("--ltlsynt-opts=", 0) == 0)
+            ltlsynt_opts = a.substr(15);
+        else if (a.rfind("--trans-opts=", 0) == 0)
+            trans_opts = a.substr(13);
+        else if (a.rfind("--", 0) == 0 || !path.empty()) { path.clear(); break; }
+        else path = a;
     }
-    if (path.empty()) {
-        std::cerr << "Usage: " << argv[0]
-                  << " <path_to_tlsf_file> [--png] [--no-ltlsynt] [--ltlsynt-timeout=SECONDS]\n";
+    if (path.empty() || (!run_mtdswa && !run_ltlsynt)) {
+        print_usage(argv[0]);
         return 2;
     }
 
     // Unbuffered, so a run killed by a time or memory limit still shows
-    // how far it got (translation vs. solving).
+    // how far it got (translation vs. solving) and the times so far.
     std::cout << std::unitbuf;
 
     try {
+        auto t0 = Clock::now();
         TlsfInfo info = extract_tlsf_info(path);
+        const double syfco_ms = ms_since(t0);
 
         std::cout << "File: " << path << "\n";
         std::cout << "INPUTS: ";
@@ -93,55 +141,109 @@ int main(int argc, char const *argv[])
         std::cout << "Semantics: " << info.semantics
                   << " (" << (info.mealy_semantics ? "Mealy" : "Moore") << ")\n";
 
-        // Turn order is encoded only through the BDD variable order:
-        // the player whose variables are registered first moves first.
-        //   Mealy: inputs first (environment moves, then system answers)
-        //   Moore: outputs first (system commits, then environment moves)
-        spot::bdd_dict_preorder dict;
-        std::unordered_set<spot::formula> come_first;
-        for (const std::string& s : info.mealy_semantics ? info.inputs : info.outputs)
-            come_first.insert(spot::formula::ap(s));
+        bool swa_realizable = false;
+        if (run_mtdswa) {
+            print_time("mtdswa.syfco", syfco_ms);
 
-        spot::formula f = spot::parse_formula(info.ltl);
-        f.traverse([&](const spot::formula& g) {
-            if (g.is(spot::op::ap) && come_first.count(g))
-                dict.register_proposition(g);
-            return false;
-        });
+            // Turn order is encoded only through the BDD variable order:
+            // the player whose variables are registered first moves first.
+            //   Mealy: inputs first (environment moves, then system answers)
+            //   Moore: outputs first (system commits, then environment moves)
+            t0 = Clock::now();
+            spot::bdd_dict_preorder dict;
+            std::unordered_set<spot::formula> come_first;
+            for (const std::string& s : info.mealy_semantics ? info.inputs : info.outputs)
+                come_first.insert(spot::formula::ap(s));
 
-        spot::translator trans(dict);
-        trans.set_type(spot::postprocessor::Generic);
-        trans.set_pref(spot::postprocessor::Deterministic | spot::postprocessor::Complete);
-        std::cout << "Translating...\n";
-        spot::twa_graph_ptr aut = trans.run(f);
+            spot::formula f = spot::parse_formula(info.ltl);
+            f.traverse([&](const spot::formula& g) {
+                if (g.is(spot::op::ap) && come_first.count(g))
+                    dict.register_proposition(g);
+                return false;
+            });
+            print_time("mtdswa.parse", ms_since(t0));
 
-        std::cout << "Deterministic: " << aut->prop_universal() << "\n";
-        std::cout << "States: " << aut->num_states() << "\n";
-        std::cout << "Acceptance: " << aut->get_acceptance() << "\n";
+            // Translator options (spot::option_map syntax).  By default
+            // Spot's defaults; ltlsynt itself uses simul=0,tls-impl=1.
+            spot::option_map trans_om;
+            if (const char* bad = trans_om.parse_options(trans_opts.c_str()))
+                throw std::runtime_error(std::string("bad --trans-opts near: ") + bad);
+            if (!trans_opts.empty())
+                std::cout << "Translator options: " << trans_opts << "\n";
+            spot::translator trans(dict, &trans_om);
+            trans.set_type(spot::postprocessor::Generic);
+            trans.set_pref(spot::postprocessor::Deterministic | spot::postprocessor::Complete);
+            std::cout << "Translating...\n";
+            t0 = Clock::now();
+            spot::twa_graph_ptr aut = trans.run(f);
+            const double translate_ms = ms_since(t0);
+            print_time("mtdswa.translate", translate_ms);
 
-        if (png)
-            save_zl_tree_png(aut);
+            std::cout << "Deterministic: " << aut->prop_universal() << "\n";
+            std::cout << "States: " << aut->num_states() << "\n";
+            std::cout << "Acceptance: " << aut->get_acceptance() << "\n";
 
-        // MTDTWA (SolveAutEL) is not used here: it has a known bug.
-        // dtwa_to_mtdswa maps the initial state to root 0, so the
-        // specification is realizable iff state 0 is winning.
-        std::cout << "Solving with MTDSWA...\n";
-        StateSet win = SolveAutEL_swa(aut, info.outputs);
-        const bool swa_realizable = win.count(0) > 0;
-        std::cout << "Realizable (mtdswa): " << (swa_realizable ? "Yes" : "No") << "\n";
+            if (png)
+                save_zl_tree_png(aut);
 
-        if (!run_ltlsynt)
-            return 2;
+            // MTDTWA (SolveAutEL) is not used here: it has a known bug.
+            // dtwa_to_mtdswa maps the initial state to root 0, so the
+            // specification is realizable iff state 0 is winning.
+            std::cout << "Solving with MTDSWA...\n";
+            SwaSolveStats st;
+            StateSet win = SolveAutEL_swa(aut, info.outputs, &st);
+            swa_realizable = win.count(0) > 0;
+            std::cout << "Realizable (mtdswa): " << (swa_realizable ? "Yes" : "No") << "\n";
 
-        LtlsyntTlsfResult ref = ltlsynt_tlsf_realizability(path, info, ltlsynt_timeout);
+            print_time("mtdswa.sbacc", st.sbacc_ms);
+            print_time("mtdswa.setup", st.setup_ms);
+            print_time("mtdswa.build", st.build_ms);
+            print_time("mtdswa.zielonka", st.zielonka_ms);
+            print_time("mtdswa.solve", st.solve_ms);
+            print_time("mtdswa.attractor", st.attractor_ms);
+            print_time("mtdswa.solver", st.total_ms);
+            print_time("mtdswa.total", translate_ms + st.total_ms);
+            print_stat("mtdswa.aut_states", aut->num_states());
+            print_stat("mtdswa.sbacc_states", st.sbacc_states);
+            print_stat("mtdswa.mtdswa_roots", st.mtdswa_roots);
+            print_stat("mtdswa.acc_sets", st.acc_sets);
+            print_stat("mtdswa.zielonka_nodes", st.zielonka_nodes);
+            print_stat("mtdswa.recursive_calls", st.recursive_calls);
+            print_stat("mtdswa.attractor_calls", st.attractor_calls);
+            print_stat("mtdswa.attractor_rounds", st.attractor_rounds);
+            print_stat("mtdswa.quantify_calls", st.quantify_calls);
+
+            if (!run_ltlsynt)
+                return 0;
+        }
+
+        LtlsyntTlsfResult ref = ltlsynt_tlsf_realizability(path, info, ltlsynt_timeout,
+                                                           ltlsynt_opts);
         std::cout << "Mealy-converted LTL (syfco -os): " << ref.mealy_formula << "\n";
         std::cout << "Realizable (ltlsynt): " << to_string(ref.verdict) << "\n";
+        print_time("ltlsynt.process", ref.process_ms);
+        if (ref.stats.ok) {
+            const LtlsyntCsv& c = ref.stats;
+            print_time("ltlsynt.total", c.ms("total_time"));
+            print_time("ltlsynt.trans", c.ms("sum_trans_time"));
+            print_time("ltlsynt.split", c.ms("sum_split_time"));
+            print_time("ltlsynt.todpa", c.ms("sum_todpa_time"));
+            print_time("ltlsynt.solve", c.ms("sum_solve_time"));
+            print_stat("ltlsynt.algo", c.get("algo", "-"));
+            print_stat("ltlsynt.subspecs", c.get("subspecs", "-"));
+            print_stat("ltlsynt.max_trans_states", c.get("max_trans_states", "-"));
+            print_stat("ltlsynt.max_game_states", c.get("max_game_states", "-"));
+        }
         if (ref.verdict == LtlsyntVerdict::Timeout || ref.verdict == LtlsyntVerdict::Error) {
             if (ref.verdict == LtlsyntVerdict::Error)
                 std::cerr << "ltlsynt output:\n" << ref.raw_output;
-            std::cout << "RESULT: INCONCLUSIVE\n";
+            if (run_mtdswa)
+                std::cout << "RESULT: INCONCLUSIVE\n";
             return 2;
         }
+        if (!run_mtdswa)
+            return 0;
+
         const bool ref_realizable = ref.verdict == LtlsyntVerdict::Realizable;
         if (ref_realizable != swa_realizable) {
             std::cout << "RESULT: MISMATCH\n";
@@ -151,7 +253,8 @@ int main(int argc, char const *argv[])
         return 0;
     } catch (const std::exception& e) {
         std::cout << "ERROR: " << e.what() << "\n";
-        std::cout << "RESULT: INCONCLUSIVE\n";
+        if (run_mtdswa && run_ltlsynt)
+            std::cout << "RESULT: INCONCLUSIVE\n";
         return 2;
     }
 }

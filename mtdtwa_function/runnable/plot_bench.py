@@ -30,6 +30,16 @@ for f in sorted(csv_dir.glob("bench_seed*_tree*_n*.csv")):
     if not m:
         continue
     df = pd.read_csv(f)
+    # Newer CSVs (bench_runner since 2026-11) have comparable totals:
+    # ltlsynt_total_ms (ltlsynt's total_time) vs mtdswa_total_ms
+    # (translation + SolveAutEL_swa).  Older CSVs have ltlsynt_ms vs swa_ms,
+    # where swa_ms covers SolveAutEL_swa only (translation not included).
+    if "mtdswa_total_ms" in df.columns:
+        df["swa_ms"] = df["mtdswa_total_ms"]
+        df["ltlsynt_ms"] = df["ltlsynt_total_ms"]
+        df["timing"] = "comparable"
+    else:
+        df["timing"] = "swa-solver-only"
     df["seed"] = int(m.group(1))
     df["tree_size"] = int(m.group(2))
     frames.append(df)
@@ -41,6 +51,13 @@ if not frames:
 data = pd.concat(frames, ignore_index=True)
 data = data[data["error"] == False].copy()  # drop errored rows
 print(f"Loaded {len(data)} data points from {len(frames)} files")
+kinds = sorted(data["timing"].unique())
+if len(kinds) > 1:
+    print("WARNING: mixing CSVs with different timing definitions "
+          f"({', '.join(kinds)}); the swa times are not comparable across them.")
+elif kinds == ["swa-solver-only"]:
+    print("Note: these CSVs time SolveAutEL_swa only (no translation); "
+          "ltlsynt's times include translation.")
 
 tree_sizes = sorted(data["tree_size"].unique())
 seeds = sorted(data["seed"].unique())

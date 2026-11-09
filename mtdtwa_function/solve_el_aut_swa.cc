@@ -23,6 +23,7 @@
 #include <string>
 #include <utility>
 #include <cstdlib>
+#include <chrono>
 
 // =========================================================================
 // Tracing infrastructure — enable with EL_TRACE=1 environment variable
@@ -125,6 +126,12 @@ static std::vector<bool>* global_is_accepting_sink = nullptr;
 static int global_accepting_player = 0; // player who wins from accepting plays
 static const std::vector<bool>* global_is_excluded = nullptr; // states excluded from becoming winning
 static bdd global_controllable_bdd;
+// Optional statistics sink (see SwaSolveStats); null when not requested.
+static SwaSolveStats* global_stats = nullptr;
+using SwaClock = std::chrono::steady_clock;
+static double ms_since(SwaClock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(SwaClock::now() - t0).count();
+}
 static bdd global_inverted_controllable_bdd;
 
 
@@ -193,6 +200,9 @@ StateSet attractor_states_swa(
           << ", seed=" << fmt_set(seed)
           << ", excluded=" << fmt_set(excluded) << ")" CLR_RESET "\n");
 
+    const auto attr_t0 = SwaClock::now();
+    unsigned long quantify_calls = 0;
+
     bddExtCache cache;
     bdd_extcache_init(&cache, size_estimate_unary(mtdswa), false);
     int iteration = 0;
@@ -238,6 +248,7 @@ StateSet attractor_states_swa(
 
             // For controllable variables, we can choose the winning path
             // For uncontrollable variables, we need all paths to be winning
+            ++quantify_calls;
             if (bdd_mt_quantify_to_bool(b, is_winning_terminal_with_acc, &cache, iteration)) {
                 has_changed = true;
                 winning[i] = true;
@@ -260,6 +271,12 @@ StateSet attractor_states_swa(
 
     TRACE(CLR_DIM "  attractor result = " << fmt_set(winning_states)
           << " (" << iteration << " iters)" CLR_RESET "\n");
+    if (global_stats) {
+        global_stats->attractor_ms += ms_since(attr_t0);
+        global_stats->attractor_calls += 1;
+        global_stats->attractor_rounds += iteration;
+        global_stats->quantify_calls += quantify_calls;
+    }
     return winning_states;
 }
 
@@ -290,6 +307,9 @@ SolveAutEL_swa_t(
     const bool is_even
 )
 {
+
+    if (global_stats)
+        global_stats->recursive_calls += 1;
 
     ZlNodePtr zl_node_parent = &zl_tree->nodes_[zl_node_idx]; // t_0
 
@@ -488,11 +508,27 @@ std::vector<std::string> get_inverted_variable_names_swa(
 StateSet
 SolveAutEL_swa(
     spot::twa_graph_ptr aut,
-    std::vector<std::string> controllable_vars_names
+    std::vector<std::string> controllable_vars_names,
+    SwaSolveStats* stats
 )
 {
+    // Statistics are optional; use a local sink so the code below can
+    // always write to it.
+    SwaSolveStats local_stats;
+    SwaSolveStats& st = stats ? *stats : local_stats;
+    st = SwaSolveStats{};
+    global_stats = &st;
+    const auto total_t0 = SwaClock::now();
+    st.input_states = aut->num_states();
+
     // Convert to state-based acceptance if needed
+    auto t0 = SwaClock::now();
     aut = spot::sbacc(aut);
+    st.sbacc_ms = ms_since(t0);
+    st.sbacc_states = aut->num_states();
+    st.acc_sets = aut->num_sets();
+
+    t0 = SwaClock::now();
 
     global_aut = &aut;
     global_atomic_prop = &(aut->ap());
@@ -506,7 +542,9 @@ SolveAutEL_swa(
     // Precompute BDD variables once (avoids repeated register_proposition calls)
     global_controllable_bdd = variables_to_bdd_swa(aut, controllable_vars_names);
     global_inverted_controllable_bdd = variables_to_bdd_swa(aut, inverted_controllable_var_names);
+    st.setup_ms = ms_since(t0);
 
+    t0 = SwaClock::now();
     auto mtdswa = spot::dtwa_to_mtdswa(aut);
 
     // Convert bddtrue/bddfalse sinks into proper states with colors
@@ -525,13 +563,18 @@ SolveAutEL_swa(
     }
     global_is_accepting_sink = &is_accepting_sink;
     global_mtdswa = &mtdswa;
+    st.build_ms = ms_since(t0);
+    st.mtdswa_roots = mtdswa->num_roots();
 
     StateSet aut_states;
     for (unsigned i = 0; i < mtdswa->num_roots(); ++i) {
         aut_states.insert(i);
     }
     global_states = &aut_states;
+    t0 = SwaClock::now();
     ZlPtr zl_tree = new spot::zielonka_tree(aut->acc());
+    st.zielonka_ms = ms_since(t0);
+    st.zielonka_nodes = zl_tree->nodes_.size();
     // The accepting player is the one who benefits from the acceptance
     // condition being satisfied — determined by the Zielonka tree root parity.
     global_accepting_player = zl_tree->is_even() ? 0 : 1;
@@ -561,6 +604,7 @@ SolveAutEL_swa(
         trace_depth = 0;
     }
 
+    t0 = SwaClock::now();
     StateSet result = SolveAutEL_swa_t(
         w_partition,
         l_partition,
@@ -575,8 +619,11 @@ SolveAutEL_swa(
     // (sys) winning set, which is what the caller expects.
     if (!zl_tree->is_even())
         result = difference_statesets_swa(aut_states, result);
+    st.solve_ms = ms_since(t0);
 
     delete hc;
     delete zl_tree;
+    st.total_ms = ms_since(total_t0);
+    global_stats = nullptr;
     return result;
 }

@@ -1,43 +1,100 @@
 #!/bin/bash
-# Run tlsf_runner on one TLSF file under a time and memory limit and print
-# one tab-separated result row.  Called by run_suite.sh; not meant to be
-# used directly.
+# Run MTDSWA and the ltlsynt reference on one TLSF file and print one
+# tab-separated result row.  Called by run_suite.sh; not meant to be used
+# directly.
 #
-# Usage: run_one.sh RUNNER LOGDIR TIMEOUT_SECS MEM_MB NAME FILE
+# Usage: run_one.sh RUNNER LOGDIR TIMEOUT_SECS MEM_MB NAME FILE [LTLSYNT_OPTS [TRANS_OPTS]]
 #
-# Output columns:
-#   file semantics states mtdswa ltlsynt result exit secs expected
-# result is MATCH / MISMATCH / INCONCLUSIVE from tlsf_runner, or
-# RUNNER_TIMEOUT / CRASH_OR_OOM / NO_RESULT if the runner was killed.
-# expected is the //STATUS tag of the file (SYNTCOMP convention), or "-".
+# The two sides run as separate processes, one after the other, each with
+# the same time limit (TIMEOUT_SECS) and memory limit (MEM_MB), so that a
+# slow side cannot eat the other side's budget.  Times are taken from inside
+# the processes (see tlsf_runner --help): mtdswa_total_ms and
+# ltlsynt_total_ms are the comparable ones.
+#
+# Output columns: see HEADER below (run_suite.sh prints the same header).
 
-RUNNER=$1; LOGDIR=$2; TMO=$3; MEM_MB=$4; name=$5; f=$6
+HEADER='file	semantics	states	mtdswa	ltlsynt	result	mtdswa_status	ltlsynt_status	expected	mtdswa_phase	mtdswa_total_ms	ltlsynt_total_ms	m_translate_ms	m_sbacc_ms	m_setup_ms	m_build_ms	m_zielonka_ms	m_solve_ms	m_attractor_ms	m_syfco_ms	m_parse_ms	l_trans_ms	l_split_ms	l_todpa_ms	l_solve_ms	mtdswa_wall_s	ltlsynt_wall_s	sbacc_states	mtdswa_roots	acc_sets	zielonka_nodes	recursive_calls	attractor_calls	attractor_rounds	quantify_calls	l_algo	l_subspecs	l_max_trans_states	l_max_game_states'
+if [ "${1:-}" = "--header" ]; then printf '%s\n' "$HEADER"; exit 0; fi
 
-log=$LOGDIR/$(printf '%s' "$name" | sed 's|/|__|g').log
-start=$(date +%s.%N)
-# ulimit -v caps virtual memory, so one huge automaton cannot take down
-# the machine.  The ltlsynt reference gets its own time limit (half of
-# ours) so that a slow reference still leaves time to report.
+RUNNER=$1; LOGDIR=$2; TMO=$3; MEM_MB=$4; name=$5; f=$6; LOPTS=${7:-}; TOPTS=${8:-}
+
+base=$LOGDIR/$(printf '%s' "$name" | sed 's|/|__|g')
+mlog=$base.mtdswa.log
+llog=$base.ltlsynt.log
+now() { date +%s.%N; }
+
+# --- MTDSWA side ---------------------------------------------------------
+t0=$(now)
 ( ulimit -v $((MEM_MB * 1024))
-  timeout "$TMO" "$RUNNER" "$f" --ltlsynt-timeout=$((TMO / 2)) ) > "$log" 2>&1
-rc=$?
-secs=$(echo "$(date +%s.%N) - $start" | bc)
+  timeout "$TMO" "$RUNNER" "$f" --no-ltlsynt ${TOPTS:+"--trans-opts=$TOPTS"} ) > "$mlog" 2>&1
+mrc=$?
+mwall=$(echo "$(now) - $t0" | bc)
 
-field() { grep -m1 "^$1" "$log" | sed "s/^$1//"; }
-sem=$(field 'Semantics: ' | sed 's/ (.*//')
-states=$(field 'States: ')
-swa=$(field 'Realizable (mtdswa): ')
-ref=$(field 'Realizable (ltlsynt): ')
-res=$(field 'RESULT: ')
+# --- ltlsynt side --------------------------------------------------------
+# ltlsynt itself is limited to TMO by tlsf_runner; the outer limit is only
+# a safety net for syfco.
+t0=$(now)
+( ulimit -v $((MEM_MB * 1024))
+  timeout $((TMO + 15)) "$RUNNER" "$f" --ltlsynt-only --ltlsynt-timeout="$TMO" \
+      ${LOPTS:+"--ltlsynt-opts=$LOPTS"} ) > "$llog" 2>&1
+lrc=$?
+lwall=$(echo "$(now) - $t0" | bc)
+
+# --- Extract -------------------------------------------------------------
+val() { local v; v=$(grep -m1 "^$2: " "$1" | sed "s/^$2: //"); printf '%s' "${v:--}"; }
+sem=$(grep -m1 '^Semantics: ' "$mlog" | sed 's/^Semantics: //; s/ (.*//')
+[ -z "$sem" ] && sem=$(grep -m1 '^Semantics: ' "$llog" | sed 's/^Semantics: //; s/ (.*//')
+states=$(grep -m1 '^States: ' "$mlog" | sed 's/^States: //')
+swa=$(grep -m1 '^Realizable (mtdswa): ' "$mlog" | sed 's/.*: //')
+ref=$(grep -m1 '^Realizable (ltlsynt): ' "$llog" | sed 's/.*: //')
 expected=$(grep -m1 -i '^//STATUS *:' "$f" | sed 's/.*: *//' | tr -d '[:space:]')
 
-if [ -z "$res" ]; then
-  case $rc in
-    124)         res=RUNNER_TIMEOUT ;;
-    134|137|139) res=CRASH_OR_OOM ;;
-    *)           res=NO_RESULT ;;
+# How far MTDSWA got (useful for runs that did not finish).
+if [ -n "$swa" ]; then mphase=done
+elif grep -q '^Solving with MTDSWA' "$mlog"; then mphase=solve
+elif grep -q '^Translating' "$mlog"; then mphase=translate
+else mphase=syfco; fi
+
+# Status of each side: ok / timeout / memout / error / crash.
+side_status() {   # $1 = exit code, $2 = log, $3 = verdict-ok flag
+  if [ "$3" = 1 ]; then echo ok; return; fi
+  case $1 in
+    124) echo timeout; return ;;
+    134|137|139) echo crash; return ;;
   esac
+  if grep -q 'Realizable (ltlsynt): TIMEOUT' "$2"; then echo timeout
+  elif grep -q 'bad_alloc' "$2"; then echo memout
+  else echo error; fi
+}
+mok=0; [ -n "$swa" ] && mok=1
+lok=0; case $ref in REALIZABLE|UNREALIZABLE) lok=1 ;; esac
+mstat=$(side_status $mrc "$mlog" $mok)
+lstat=$(side_status $lrc "$llog" $lok)
+
+if [ $mok = 1 ] && [ $lok = 1 ]; then
+  if { [ "$swa" = Yes ] && [ "$ref" = REALIZABLE ]; } ||
+     { [ "$swa" = No ] && [ "$ref" = UNREALIZABLE ]; }; then res=MATCH; else res=MISMATCH; fi
+else
+  res=INCONCLUSIVE
 fi
 
-printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.1f\t%s\n' \
-  "$name" "${sem:--}" "${states:--}" "${swa:--}" "${ref:--}" "$res" "$rc" "$secs" "${expected:--}"
+row=(
+  "$name" "${sem:--}" "${states:--}" "${swa:--}" "${ref:--}" "$res" "$mstat" "$lstat"
+  "${expected:--}" "$mphase"
+  "$(val "$mlog" time.mtdswa.total_ms)" "$(val "$llog" time.ltlsynt.total_ms)"
+  "$(val "$mlog" time.mtdswa.translate_ms)" "$(val "$mlog" time.mtdswa.sbacc_ms)"
+  "$(val "$mlog" time.mtdswa.setup_ms)" "$(val "$mlog" time.mtdswa.build_ms)"
+  "$(val "$mlog" time.mtdswa.zielonka_ms)" "$(val "$mlog" time.mtdswa.solve_ms)"
+  "$(val "$mlog" time.mtdswa.attractor_ms)" "$(val "$mlog" time.mtdswa.syfco_ms)"
+  "$(val "$mlog" time.mtdswa.parse_ms)"
+  "$(val "$llog" time.ltlsynt.trans_ms)" "$(val "$llog" time.ltlsynt.split_ms)"
+  "$(val "$llog" time.ltlsynt.todpa_ms)" "$(val "$llog" time.ltlsynt.solve_ms)"
+  "$(printf '%.3f' "$mwall")" "$(printf '%.3f' "$lwall")"
+  "$(val "$mlog" stat.mtdswa.sbacc_states)" "$(val "$mlog" stat.mtdswa.mtdswa_roots)"
+  "$(val "$mlog" stat.mtdswa.acc_sets)" "$(val "$mlog" stat.mtdswa.zielonka_nodes)"
+  "$(val "$mlog" stat.mtdswa.recursive_calls)" "$(val "$mlog" stat.mtdswa.attractor_calls)"
+  "$(val "$mlog" stat.mtdswa.attractor_rounds)" "$(val "$mlog" stat.mtdswa.quantify_calls)"
+  "$(val "$llog" stat.ltlsynt.algo)" "$(val "$llog" stat.ltlsynt.subspecs)"
+  "$(val "$llog" stat.ltlsynt.max_trans_states)" "$(val "$llog" stat.ltlsynt.max_game_states)"
+)
+( IFS=$'\t'; printf '%s\n' "${row[*]}" )

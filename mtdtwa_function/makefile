@@ -125,7 +125,7 @@ tlsf-batch: $(BIN_TLSF_BATCH)
 # TARGET); fails unless every spec matches ltlsynt and its //STATUS tag.
 .PHONY: tlsf-sanity
 tlsf-sanity: $(BIN_TLSF)
-	tests-tlsf/scripts/run_suite.sh -r -t 60 -o $(BUILD_DIR)/tlsf-sanity tests-tlsf/sanity
+	bash tests-tlsf/scripts/run_suite.sh -r -t 60 -o $(BUILD_DIR)/tlsf-sanity tests-tlsf/sanity
 
 # =============================================================================
 # Debug build  (rebuilds all objects with -g -O0)

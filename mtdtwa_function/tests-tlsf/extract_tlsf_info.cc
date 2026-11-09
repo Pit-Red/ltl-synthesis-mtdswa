@@ -1,6 +1,10 @@
 #include "extract_tlsf_info.hh"
 #include <iostream>
 #include <sys/wait.h>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
 #include <cctype>
 #include <unordered_set>
 
@@ -113,7 +117,8 @@ static std::vector<std::string> lower_all(const std::vector<std::string>& v) {
 
 LtlsyntTlsfResult ltlsynt_tlsf_realizability(const std::string& tlsfFilePath,
                                              const TlsfInfo& info,
-                                             unsigned timeout_seconds) {
+                                             unsigned timeout_seconds,
+                                             const std::string& extra_opts) {
     LtlsyntTlsfResult res;
 
     // `-os mealy` converts Moore to Mealy (each input i becomes X i) and
@@ -144,22 +149,48 @@ LtlsyntTlsfResult ltlsynt_tlsf_realizability(const std::string& tlsfFilePath,
         }
     }
 
+    // ltlsynt writes its own timing statistics to a CSV file.
+    std::string csv_path =
+        (std::filesystem::temp_directory_path() / "ltlsynt_csv_XXXXXX").string();
+    {
+        int fd = mkstemp(csv_path.data());
+        if (fd < 0) {
+            res.raw_output = "cannot create temporary file for ltlsynt --csv";
+            return res;
+        }
+        close(fd);
+    }
+
     // Give both lists: ltlsynt then errors out on any unclassified AP
     // instead of guessing its owner.
     const std::string cmd = syfco_cmd + " | timeout " + std::to_string(timeout_seconds) +
                             " ltlsynt -F - --ins=" + join_comma(ins) +
-                            " --outs=" + join_comma(outs) + " --realizability 2>&1";
+                            " --outs=" + join_comma(outs) + " --realizability" +
+                            " --csv=" + csv_path +
+                            (extra_opts.empty() ? "" : " " + extra_opts) + " 2>&1";
+    res.command = cmd;
 
+    const auto t0 = std::chrono::steady_clock::now();
     FILE* pipe = popen(cmd.c_str(), "r");
     if (!pipe) {
         res.raw_output = "failed to start: " + cmd;
+        std::remove(csv_path.c_str());
         return res;
     }
     std::array<char, 256> buffer{};
     while (fgets(buffer.data(), static_cast<int>(buffer.size()), pipe) != nullptr)
         res.raw_output += buffer.data();
     const int status = pclose(pipe);
+    res.process_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count();
     const int rc = (status != -1 && WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
+
+    {
+        std::ifstream in(csv_path);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        res.stats = parse_ltlsynt_csv(text);
+    }
+    std::remove(csv_path.c_str());
 
     // ltlsynt exit codes: 0 = realizable, 1 = unrealizable, 2 = error;
     // `timeout` exits with 124 when the time limit is hit.

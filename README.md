@@ -99,6 +99,8 @@ make tlsf-batch ARGS="path/to/benchmark/folder/"
 make tlsf-sanity                       # small specs with known answers
 ```
 
+The solver backend can also be controlled via the `EL_SOLVER` environment variable: `twa`, `swa`, or `both` (default).
+
 ### TLSF tests
 
 `tlsf_runner` uses the MTDSWA backend only. It reads the specification
@@ -107,10 +109,13 @@ reports whether it is realizable, and compares with an `ltlsynt` reference.
 Since `ltlsynt` cannot solve Moore games, the reference first converts the
 specification to Mealy semantics with `syfco -os mealy`. Exit code:
 0 = match, 1 = mismatch, 2 = inconclusive (error or timeout).
+`--no-ltlsynt` and `--ltlsynt-only` run one side; `--ltlsynt-opts='...'`
+passes options to ltlsynt (e.g. `--algo=acd`).
 
-For many files, `tests-tlsf/scripts/run_suite.sh` runs `tlsf_runner` in
-parallel with a time and memory limit per file, and summarizes the results.
-It also checks MTDSWA against the `//STATUS` tags used by SYNTCOMP:
+For many files, `tests-tlsf/scripts/run_suite.sh` runs MTDSWA and ltlsynt
+on each file as two separate processes with the same time and memory limit,
+in parallel over files, and summarizes correctness and timing. It also
+checks MTDSWA against the `//STATUS` tags used by SYNTCOMP:
 
 ```bash
 # SYNTCOMP benchmarks: git clone https://github.com/SYNTCOMP/benchmarks
@@ -123,7 +128,34 @@ tests-tlsf/scripts/run_suite.sh -j 5 -t 90 -o results/syntcomp-moore /tmp/tlsf-m
 
 See `tests-tlsf/sanity/README.md` for the small hand-written specs.
 
-The solver backend can also be controlled via the `EL_SOLVER` environment variable: `twa`, `swa`, or `both` (default).
+### Timing
+
+Both runners report comparable times (wall clock, milliseconds, measured
+inside the process) together with where the time is spent:
+
+| | MTDSWA | ltlsynt |
+|---|---|---|
+| Comparable total | `translate` + `SolveAutEL_swa` | ltlsynt's own `total_time` (`--csv`) |
+| Parts | `translate` (LTL to deterministic automaton), `sbacc`, `setup`, `build` (MTDSWA), `zielonka` (tree), `solve` (of which `attractor`) | `trans`, `split`, `todpa`, `solve`, rest = simplification/decomposition/bypass |
+| Not included | syfco, formula parsing, process start-up (reported separately) | the same |
+
+`SolveAutEL_swa` fills a `SwaSolveStats` (sub-times, sizes, attractor
+counts) when given a pointer to one. `run_suite.sh` writes all parts to
+`results.tsv` and prints totals, geometric-mean time ratios (overall,
+translation only, game part only), and the share of each phase.
+
+The translation usually dominates, and the two sides translate with
+different Spot settings: ltlsynt uses `simul=0,tls-impl=1` (faster, larger
+automata), MTDSWA Spot's defaults. `tlsf_runner --trans-opts='simul=0,tls-impl=1'`
+(or `run_suite.sh -T 'simul=0,tls-impl=1'`) gives MTDSWA ltlsynt's settings. For the Moore variants, ltlsynt solves the
+syfco-converted Mealy formula, so the two sides solve different (but
+equivalent) problems.
+
+Times below about 1 ms are dominated by noise. `bench_runner` (random
+formulas) runs MTDSWA warm in one process but starts ltlsynt cold for every
+formula; the TLSF suite runs both sides cold. CSVs in `csv_results/` from
+before this change time `SolveAutEL_swa` only (no translation) and are not
+comparable with ltlsynt's times.
 
 ### Debug tracing
 

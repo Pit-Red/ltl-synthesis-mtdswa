@@ -7,12 +7,15 @@
 #include <string>
 #include <vector>
 
+#include "../tests-common/ltlsynt_csv.hh"
+
 struct SynthesisResult {
     std::string formula;
     bool realizable;
     std::string controller; // empty if unrealizable or if realizability_only=true
     std::string raw_output; // useful for debugging
     double internal_time_ms = -1; // ltlsynt's self-reported total_time (excludes process overhead)
+    LtlsyntCsv stats;             // all of ltlsynt's --csv columns (sub-times, sizes)
     bool error = false;
     std::string error_msg;
 };
