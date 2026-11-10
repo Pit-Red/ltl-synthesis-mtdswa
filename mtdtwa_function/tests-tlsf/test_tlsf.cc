@@ -5,6 +5,11 @@
 #include <spot/twaalgos/translate.hh>
 #include <spot/twaalgos/zlktree.hh>
 #include <spot/misc/optionmap.hh>
+#include <spot/twaalgos/game.hh>
+#include <spot/twaalgos/parity.hh>
+#include <spot/twaalgos/synthesis.hh>
+#include <spot/twaalgos/toparity.hh>
+#include <algorithm>
 #include <spot/twaalgos/dot.hh>
 #include <iostream>
 #include <fstream>
@@ -74,6 +79,57 @@ static void print_stat(const char* key, const T& v) {
     std::cout << "stat." << key << ": " << v << "\n";
 }
 
+// ltlsynt's back-end (algorithms LAR and ACD), run on a given deterministic
+// automaton with Spot's library, following spot::ltl_to_game (synthesis.cc):
+//   paritize: LAR = to_parity + reduce_parity_here(dpa, false); ACD = acd_transform
+//   split:    set_synthesis_outputs + split_2step (environment moves first,
+//             i.e. Mealy semantics)
+//   solve:    solve_game (true iff the system wins from the initial state)
+struct ParityBackendRun {
+    bool realizable = false;
+    double paritize_ms = 0, split_ms = 0, solve_ms = 0;
+    unsigned parity_states = 0, parity_colors = 0, game_states = 0, game_colors = 0;
+};
+
+static ParityBackendRun run_parity_backend(const spot::twa_graph_ptr& aut,
+                                           const std::vector<std::string>& outputs,
+                                           bool use_acd) {
+    ParityBackendRun r;
+    bdd outs = bddtrue;
+    for (const spot::formula& ap : aut->ap())
+        if (std::find(outputs.begin(), outputs.end(), ap.ap_name()) != outputs.end())
+            outs &= bdd_ithvar(aut->register_ap(ap));
+
+    auto t0 = Clock::now();
+    spot::twa_graph_ptr dpa;
+    if (use_acd) {
+        dpa = spot::acd_transform(aut);
+    } else {
+        dpa = spot::to_parity(aut);
+        spot::reduce_parity_here(dpa, false);
+    }
+    r.paritize_ms = ms_since(t0);
+    r.parity_states = dpa->num_states();
+    r.parity_colors = dpa->num_sets();
+    std::cout << "Parity automaton: " << r.parity_states << " states, "
+              << r.parity_colors << " colors\n";
+
+    t0 = Clock::now();
+    spot::synthesis_info gi;
+    spot::set_synthesis_outputs(dpa, outs);
+    spot::twa_graph_ptr arena = spot::split_2step(dpa, gi);
+    spot::set_synthesis_outputs(arena, outs);
+    r.split_ms = ms_since(t0);
+    r.game_states = arena->num_states();
+    r.game_colors = arena->num_sets();
+    std::cout << "Game: " << r.game_states << " states, " << r.game_colors << " colors\n";
+
+    t0 = Clock::now();
+    r.realizable = spot::solve_game(arena);
+    r.solve_ms = ms_since(t0);
+    return r;
+}
+
 static void print_usage(const char* prog) {
     std::cerr <<
         "Usage: " << prog << " <file.tlsf> [options]\n"
@@ -81,8 +137,13 @@ static void print_usage(const char* prog) {
         "  --ltlsynt-only            run the ltlsynt reference only\n"
         "  --ltlsynt-timeout=SECS    time limit for ltlsynt (default 60)\n"
         "  --ltlsynt-opts='OPTS'     extra ltlsynt options, e.g. '--algo=acd'\n"
-        "  --trans-opts='OPTS'       Spot translator options for MTDSWA's translation,\n"
-        "                            e.g. 'simul=0,tls-impl=1' (ltlsynt's settings)\n"
+        "  --trans-opts='OPTS'       Spot translator options for the translation,\n"
+        "                            e.g. 'simul=0,tls-impl=1,wdba-minimize=2'\n"
+        "                            (the settings ltlsynt uses)\n"
+        "  --backend=NAME            game solver on the translated automaton:\n"
+        "                            mtdswa (default), or ltlsynt's back-ends via\n"
+        "                            Spot's library: lar, acd (Mealy only; implies\n"
+        "                            --no-ltlsynt)\n"
         "  --png                     write img/zl_tree.png\n"
         "\n"
         "Timing (wall clock, ms, in-process):\n"
@@ -104,6 +165,7 @@ int main(int argc, char const *argv[])
     unsigned ltlsynt_timeout = 60;
     std::string ltlsynt_opts;
     std::string trans_opts;
+    std::string backend = "mtdswa";
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--png") png = true;
@@ -115,9 +177,15 @@ int main(int argc, char const *argv[])
             ltlsynt_opts = a.substr(15);
         else if (a.rfind("--trans-opts=", 0) == 0)
             trans_opts = a.substr(13);
+        else if (a.rfind("--backend=", 0) == 0)
+            backend = a.substr(10);
         else if (a.rfind("--", 0) == 0 || !path.empty()) { path.clear(); break; }
         else path = a;
     }
+    if (backend != "mtdswa" && backend != "lar" && backend != "acd")
+        path.clear();
+    if (backend != "mtdswa")
+        run_ltlsynt = false;
     if (path.empty() || (!run_mtdswa && !run_ltlsynt)) {
         print_usage(argv[0]);
         return 2;
@@ -182,9 +250,40 @@ int main(int argc, char const *argv[])
             std::cout << "Deterministic: " << aut->prop_universal() << "\n";
             std::cout << "States: " << aut->num_states() << "\n";
             std::cout << "Acceptance: " << aut->get_acceptance() << "\n";
+            // Separate processes (one per back-end) translate the same formula
+            // with the same settings; these let scripts check they got the
+            // same automaton.
+            print_stat("aut.states", aut->num_states());
+            print_stat("aut.edges", aut->num_edges());
+            print_stat("aut.colors", aut->num_sets());
 
             if (png)
                 save_zl_tree_png(aut);
+
+            if (backend != "mtdswa") {
+                if (!info.mealy_semantics) {
+                    std::cout << "Backend " << backend << ": not applicable "
+                                 "(Spot's games let the environment move first, i.e. "
+                                 "Mealy; this spec is Moore)\n";
+                    return 2;
+                }
+                const char* key = backend == "acd" ? "acd" : "lar";
+                std::cout << "Solving with " << (backend == "acd" ? "ACD" : "LAR") << "...\n";
+                ParityBackendRun r = run_parity_backend(aut, info.outputs, backend == "acd");
+                std::cout << "Realizable (" << key << "): " << (r.realizable ? "Yes" : "No") << "\n";
+                const std::string k = key;
+                print_time((k + ".paritize").c_str(), r.paritize_ms);
+                print_time((k + ".split").c_str(), r.split_ms);
+                print_time((k + ".solve").c_str(), r.solve_ms);
+                const double solver = r.paritize_ms + r.split_ms + r.solve_ms;
+                print_time((k + ".solver").c_str(), solver);
+                print_time((k + ".total").c_str(), translate_ms + solver);
+                print_stat((k + ".parity_states").c_str(), r.parity_states);
+                print_stat((k + ".parity_colors").c_str(), r.parity_colors);
+                print_stat((k + ".game_states").c_str(), r.game_states);
+                print_stat((k + ".game_colors").c_str(), r.game_colors);
+                return 0;
+            }
 
             // MTDTWA (SolveAutEL) is not used here: it has a known bug.
             // dtwa_to_mtdswa maps the initial state to root 0, so the

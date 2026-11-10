@@ -3,7 +3,10 @@
 # tab-separated result row.  Called by run_suite.sh; not meant to be used
 # directly.
 #
-# Usage: run_one.sh RUNNER LOGDIR TIMEOUT_SECS MEM_MB NAME FILE [LTLSYNT_OPTS [TRANS_OPTS]]
+# Usage: run_one.sh RUNNER LOGDIR TIMEOUT_SECS MEM_MB NAME FILE [LTLSYNT_OPTS [TRANS_OPTS [BACKENDS]]]
+#   BACKENDS: comma-separated subset of lar,acd: also run ltlsynt's back-ends
+#   (via Spot's library) on the same translated automaton, each as its own
+#   process with the same limits.  Their columns are "-" when not run.
 #
 # The two sides run as separate processes, one after the other, each with
 # the same time limit (TIMEOUT_SECS) and memory limit (MEM_MB), so that a
@@ -14,9 +17,14 @@
 # Output columns: see HEADER below (run_suite.sh prints the same header).
 
 HEADER='file	semantics	states	mtdswa	ltlsynt	result	mtdswa_status	ltlsynt_status	expected	mtdswa_phase	mtdswa_total_ms	ltlsynt_total_ms	m_translate_ms	m_sbacc_ms	m_setup_ms	m_build_ms	m_zielonka_ms	m_solve_ms	m_attractor_ms	m_syfco_ms	m_parse_ms	l_trans_ms	l_split_ms	l_todpa_ms	l_solve_ms	mtdswa_wall_s	ltlsynt_wall_s	sbacc_states	mtdswa_roots	acc_sets	zielonka_nodes	recursive_calls	attractor_calls	attractor_rounds	quantify_calls	l_algo	l_subspecs	l_max_trans_states	l_max_game_states'
+for b in lar acd; do
+  HEADER+=$(printf '\t%s' ${b}_verdict ${b}_status ${b}_same_aut ${b}_total_ms ${b}_solver_ms \
+            ${b}_paritize_ms ${b}_split_ms ${b}_solve_ms ${b}_parity_states ${b}_parity_colors \
+            ${b}_game_states ${b}_game_colors)
+done
 if [ "${1:-}" = "--header" ]; then printf '%s\n' "$HEADER"; exit 0; fi
 
-RUNNER=$1; LOGDIR=$2; TMO=$3; MEM_MB=$4; name=$5; f=$6; LOPTS=${7:-}; TOPTS=${8:-}
+RUNNER=$1; LOGDIR=$2; TMO=$3; MEM_MB=$4; name=$5; f=$6; LOPTS=${7:-}; TOPTS=${8:-}; BACKENDS=${9:-}
 
 base=$LOGDIR/$(printf '%s' "$name" | sed 's|/|__|g')
 mlog=$base.mtdswa.log
@@ -97,4 +105,31 @@ row=(
   "$(val "$llog" stat.ltlsynt.algo)" "$(val "$llog" stat.ltlsynt.subspecs)"
   "$(val "$llog" stat.ltlsynt.max_trans_states)" "$(val "$llog" stat.ltlsynt.max_game_states)"
 )
+# --- Optional back-ends on the same automaton ---------------------------
+aut_id() { printf '%s/%s/%s' "$(val "$1" stat.aut.states)" "$(val "$1" stat.aut.edges)" "$(val "$1" stat.aut.colors)"; }
+for b in lar acd; do
+  case ",$BACKENDS," in
+    *",$b,"*) ;;
+    *) for i in $(seq 12); do row+=("-"); done; continue ;;
+  esac
+  blog=$base.$b.log
+  ( ulimit -v $((MEM_MB * 1024))
+    timeout "$TMO" "$RUNNER" "$f" --backend=$b ${TOPTS:+"--trans-opts=$TOPTS"} ) > "$blog" 2>&1
+  brc=$?
+  bv=$(grep -m1 "^Realizable ($b): " "$blog" | sed 's/.*: //')
+  if grep -q "^Backend $b: not applicable" "$blog"; then bstat=n/a
+  else bok=0; [ -n "$bv" ] && bok=1; bstat=$(side_status $brc "$blog" $bok); fi
+  # Same automaton as the MTDSWA run?  (Only known if both got that far.)
+  same=-
+  if grep -q '^stat.aut.states' "$mlog" && grep -q '^stat.aut.states' "$blog"; then
+    [ "$(aut_id "$mlog")" = "$(aut_id "$blog")" ] && same=yes || same=no
+  fi
+  row+=("${bv:--}" "$bstat" "$same"
+        "$(val "$blog" time.$b.total_ms)" "$(val "$blog" time.$b.solver_ms)"
+        "$(val "$blog" time.$b.paritize_ms)" "$(val "$blog" time.$b.split_ms)"
+        "$(val "$blog" time.$b.solve_ms)"
+        "$(val "$blog" stat.$b.parity_states)" "$(val "$blog" stat.$b.parity_colors)"
+        "$(val "$blog" stat.$b.game_states)" "$(val "$blog" stat.$b.game_colors)")
+done
+
 ( IFS=$'\t'; printf '%s\n' "${row[*]}" )

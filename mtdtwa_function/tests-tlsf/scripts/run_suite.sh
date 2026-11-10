@@ -3,7 +3,7 @@
 # side under the same time and memory limit, and summarize correctness,
 # timing, and where the time is spent.
 #
-# Usage: run_suite.sh [-j JOBS] [-t SECS] [-m MB] [-o OUTDIR] [-L OPTS] [-T OPTS] [-r] PATH...
+# Usage: run_suite.sh [-j JOBS] [-t SECS] [-m MB] [-o OUTDIR] [-L OPTS] [-T OPTS] [-B LIST] [-r] PATH...
 #   PATH     .tlsf files or directories (searched recursively)
 #   -j JOBS  files processed in parallel (default 4).  Keep JOBS * MB below
 #            the RAM size.  For timing comparisons keep JOBS well below the
@@ -13,8 +13,13 @@
 #   -o DIR   output directory (default tlsf_results); gets results.tsv,
 #            summary.txt and logs/<file>.{mtdswa,ltlsynt}.log
 #   -L OPTS  extra ltlsynt options, e.g. -L '--algo=acd'
-#   -T OPTS  Spot translator options for MTDSWA, e.g. -T 'simul=0,tls-impl=1'
-#            (the settings ltlsynt uses; default: Spot's defaults)
+#   -T OPTS  Spot translator options for MTDSWA (and -B back-ends), e.g.
+#            -T 'simul=0,tls-impl=1,wdba-minimize=2' (ltlsynt's settings;
+#            default: Spot's defaults)
+#   -B LIST  also run ltlsynt's back-ends (lar, acd; comma-separated) via
+#            Spot's library on the same automaton as MTDSWA, each as its own
+#            process with the same limits; compares the game parts directly.
+#            Mealy specs only.
 #   -r       require every file to MATCH (for sanity suites): timeouts and
 #            inconclusive results also count as failures
 #
@@ -27,13 +32,14 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 RUNNER=${TLSF_RUNNER:-$here/../../tlsf_runner}
-JOBS=4; TMO=120; MEM=2500; OUT=tlsf_results; REQUIRE_ALL=0; LOPTS=""; TOPTS=""
+JOBS=4; TMO=120; MEM=2500; OUT=tlsf_results; REQUIRE_ALL=0; LOPTS=""; TOPTS=""; BACKENDS=""
 
-usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
-while getopts "j:t:m:o:L:T:rh" opt; do
+usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+while getopts "j:t:m:o:L:T:B:rh" opt; do
   case $opt in
     j) JOBS=$OPTARG ;; t) TMO=$OPTARG ;; m) MEM=$OPTARG ;;
-    o) OUT=$OPTARG ;; L) LOPTS=$OPTARG ;; T) TOPTS=$OPTARG ;; r) REQUIRE_ALL=1 ;; *) usage ;;
+    o) OUT=$OPTARG ;; L) LOPTS=$OPTARG ;; T) TOPTS=$OPTARG ;; B) BACKENDS=$OPTARG ;;
+    r) REQUIRE_ALL=1 ;; *) usage ;;
   esac
 done
 shift $((OPTIND - 1))
@@ -44,28 +50,35 @@ mkdir -p "$OUT/logs"
 results=$OUT/results.tsv
 bash "$here/run_one.sh" --header > "$results"
 
-# Build "NAME<TAB>FILE" pairs.  NAME is the path relative to the directory
-# argument (or the file name for file arguments), without .tlsf.
+# Build "NAME<TAB>FILE" pairs, NAME without .tlsf.  For a directory
+# argument, NAME is the path relative to it.  For file arguments, NAME is the
+# path relative to the longest directory common to all file arguments, so
+# that same-named files from different folders do not collide.
 list=$(mktemp)
 trap 'rm -f "$list"' EXIT
+common=$(for p in "$@"; do [ -f "$p" ] && printf '%s\n' "$(dirname "$p")"; done |
+  awk 'NR == 1 { c = $0; next }
+       { while (c != "" && index($0 "/", c "/") != 1) { if (!sub("/[^/]*$", "", c)) c = "" } }
+       END { print c }')
 for p in "$@"; do
   if [ -d "$p" ]; then
     find "$p" -name '*.tlsf' -type f | sort | while IFS= read -r f; do
       n=${f#"${p%/}"/}; printf '%s\t%s\n' "${n%.tlsf}" "$f"
     done
   elif [ -f "$p" ]; then
-    n=$(basename "$p"); printf '%s\t%s\n' "${n%.tlsf}" "$p"
+    n=$p; [ -n "$common" ] && [ "$common" != . ] && n=${p#"$common"/}
+    printf '%s\t%s\n' "${n%.tlsf}" "$p"
   else
     echo "warning: skipping $p (not a file or directory)" >&2
   fi
 done > "$list"
 total=$(wc -l < "$list")
-echo "Running $total files, $JOBS in parallel, ${TMO}s / ${MEM}MB per side${LOPTS:+, ltlsynt $LOPTS}${TOPTS:+, translator $TOPTS} -> $OUT"
+echo "Running $total files, $JOBS in parallel, ${TMO}s / ${MEM}MB per side${LOPTS:+, ltlsynt $LOPTS}${TOPTS:+, translator $TOPTS}${BACKENDS:+, back-ends $BACKENDS} -> $OUT"
 
 # Simple job pool; each job appends one row (short appends are atomic).
 while IFS=$'\t' read -r name file; do
   while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
-  bash "$here/run_one.sh" "$RUNNER" "$OUT/logs" "$TMO" "$MEM" "$name" "$file" "$LOPTS" "$TOPTS" >> "$results" &
+  bash "$here/run_one.sh" "$RUNNER" "$OUT/logs" "$TMO" "$MEM" "$name" "$file" "$LOPTS" "$TOPTS" "$BACKENDS" >> "$results" &
 done < "$list"
 wait
 
@@ -84,6 +97,28 @@ function pos(name) { x = num(name); return x < 0 ? 0 : x }   # missing -> 0
   if (mok && lok) both++; else if (mok) only_m++; else if (lok) only_l++; else neither++
   if (v("result") == "MISMATCH")
     mism = mism sprintf("  %s  mtdswa=%s  ltlsynt=%s\n", v("file"), v("mtdswa"), v("ltlsynt"))
+  # Back-ends on the same automaton (columns are "-" when not run).
+  for (bi = 1; bi <= 2; bi++) {
+    b = bi == 1 ? "lar" : "acd"
+    bs = v(b "_status"); if (bs == "-" || bs == "") continue
+    bused[b] = 1; bstat[b, bs]++
+    bvd = v(b "_verdict")
+    if (mok && (bvd == "Yes" || bvd == "No") && bvd != v("mtdswa"))
+      bdis = bdis sprintf("  %s  mtdswa=%s  %s=%s  same_aut=%s\n", v("file"), v("mtdswa"), b, bvd, v(b "_same_aut"))
+    if (mok && bs == "ok" && v(b "_same_aut") == "yes") {
+      ms_ = pos("m_sbacc_ms") + pos("m_setup_ms") + pos("m_build_ms") + pos("m_zielonka_ms") + pos("m_solve_ms")
+      bs_ = pos(b "_solver_ms")
+      bn[b]++; bsm[b] += ms_; bsb[b] += bs_
+      blr[b] += log((ms_ < 0.01 ? 0.01 : ms_) / (bs_ < 0.01 ? 0.01 : bs_))
+      if (ms_ < bs_) bmf[b]++
+      bpar[b] += pos(b "_paritize_ms"); bspl[b] += pos(b "_split_ms"); bsol[b] += pos(b "_solve_ms")
+      mbuild[b] += pos("m_build_ms") + pos("m_sbacc_ms")
+      bst_m[b] += pos("mtdswa_roots"); bst_g[b] += pos(b "_game_states")
+      bslr[b] += log((pos("mtdswa_roots") < 1 ? 1 : pos("mtdswa_roots")) / (pos(b "_game_states") < 1 ? 1 : pos(b "_game_states")))
+    }
+    if (mok && bs != "ok" && bs != "n/a") bonly_m[b]++
+    if (!mok && bs == "ok") bonly_b[b]++
+  }
   e = v("expected")
   if (e != "-" && (v("mtdswa") == "Yes" || v("mtdswa") == "No")) {
     got = v("mtdswa") == "Yes" ? "realizable" : "unrealizable"
@@ -146,6 +181,20 @@ END {
     printf "  files where either side took >= 100 ms (%d):  MTDSWA %s, ltlsynt %s;  geo-mean ratio %.2f;  MTDSWA faster on %d\n",
            nb, dur(smb), dur(slb), exp(lrb / nb), mfastb
   }
+  for (b in bused) {
+    printf "\nBack-end %s on the same automaton (Spot library, Mealy only):\n", toupper(b)
+    printf "  status:"; for (k in bstat) { split(k, kk, SUBSEP); if (kk[1] == b) printf "  %s=%d", kk[2], bstat[k] }; printf "\n"
+    printf "  solved only by MTDSWA: %d   only by %s: %d\n", bonly_m[b], toupper(b), bonly_b[b]
+    if (bn[b] > 0) {
+      printf "  game part (%d files): MTDSWA %s vs %s %s;  geo-mean ratio MTDSWA/%s %.2f;  MTDSWA faster on %d\n",
+        bn[b], dur(bsm[b]), toupper(b), dur(bsb[b]), toupper(b), exp(blr[b] / bn[b]), bmf[b]
+      printf "    MTDSWA: sbacc+MTBDD conversion %s of %s;  %s: paritize %s, split %s, solve %s\n",
+        dur(mbuild[b]), dur(bsm[b]), toupper(b), dur(bpar[b]), dur(bspl[b]), dur(bsol[b])
+      printf "  game size: MTDSWA states %d vs %s game states %d;  geo-mean ratio %.2f\n",
+        bst_m[b], toupper(b), bst_g[b], exp(bslr[b] / bn[b])
+    }
+  }
+  if (bdis != "") printf "\nBACK-END DISAGREES WITH MTDSWA:\n%s", bdis
   if (nm > 0 && mtot > 0) {
     printf "\nWhere MTDSWA time goes (%d solved files, total %s):\n", nm, dur(mtot)
     printf "  translate %5.1f%%  sbacc %5.1f%%  setup %5.1f%%  build %5.1f%%  zielonka %5.1f%%  solve %5.1f%% (attractors %5.1f%%)\n",
@@ -166,6 +215,7 @@ cr=$(col result); cm=$(col mtdswa); ce=$(col expected)
 tail -n +2 "$results" | awk -F'\t' -v r=$cr '$r=="MISMATCH"' | grep -q . && fail=1
 tail -n +2 "$results" | awk -F'\t' -v m=$cm -v e=$ce '$e!="-" && ($m=="Yes"||$m=="No") &&
     (($m=="Yes") ? "realizable" : "unrealizable") != $e' | grep -q . && fail=1
+grep -q '^BACK-END DISAGREES' "$OUT/summary.txt" && fail=1
 if [ $REQUIRE_ALL -eq 1 ]; then
   tail -n +2 "$results" | awk -F'\t' -v r=$cr '$r!="MATCH"' | grep -q . && fail=1
 fi

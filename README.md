@@ -145,9 +145,27 @@ counts) when given a pointer to one. `run_suite.sh` writes all parts to
 translation only, game part only), and the share of each phase.
 
 The translation usually dominates, and the two sides translate with
-different Spot settings: ltlsynt uses `simul=0,tls-impl=1` (faster, larger
-automata), MTDSWA Spot's defaults. `tlsf_runner --trans-opts='simul=0,tls-impl=1'`
-(or `run_suite.sh -T 'simul=0,tls-impl=1'`) gives MTDSWA ltlsynt's settings. For the Moore variants, ltlsynt solves the
+different Spot settings: ltlsynt uses `simul=0,tls-impl=1,wdba-minimize=2`
+(faster, larger automata), MTDSWA Spot's defaults.
+`tlsf_runner --trans-opts='simul=0,tls-impl=1,wdba-minimize=2'` (or
+`run_suite.sh -T '...'`) gives MTDSWA ltlsynt's settings.
+
+#### Back-ends on the same automaton
+
+The whole-pipeline comparison mixes in differences in translation and
+compares games of different sizes: after translation, ltlsynt splits the
+automaton and turns it into a (larger) parity game, while MTDSWA converts it
+to MTBDDs and solves a (smaller) Emerson-Lei game. To compare the game
+parts directly, `tlsf_runner --backend=lar|acd` runs ltlsynt's back-end
+through Spot's library (as `spot::ltl_to_game` does: `to_parity` +
+`reduce_parity_here` or `acd_transform`, then `split_2step`, then
+`solve_game`) on the automaton MTDSWA would get. `run_suite.sh -B lar,acd`
+runs each back-end as its own process with the same limits, checks that the
+automaton is the same, reports the time of each step (for MTDSWA including
+`sbacc` and the MTBDD conversion) and the game sizes (MTDSWA states vs.
+states of the split parity game), and fails if a back-end's verdict differs
+from MTDSWA's. Spot's games let the environment move first, so this works
+for Mealy specifications only. For the Moore variants, ltlsynt solves the
 syfco-converted Mealy formula, so the two sides solve different (but
 equivalent) problems.
 
