@@ -311,6 +311,16 @@ SolveAutEL_swa_t(
     if (global_stats)
         global_stats->recursive_calls += 1;
 
+    // Empty trap: w_partition and l_partition are disjoint (each is computed
+    // by an attractor that excludes the other), so if together they cover V
+    // then W = V \ L.  Every attractor below would return its seed and no
+    // restart would happen, so the whole subtree returns W unchanged.
+    if (w_partition.size() + l_partition.size() == global_states->size()) {
+        TRACE(CLR_DIM "SolveAutEL_swa_t zlk_node=" << zl_node_idx
+              << ": empty trap, return W" CLR_RESET "\n");
+        return w_partition;
+    }
+
     ZlNodePtr zl_node_parent = &zl_tree->nodes_[zl_node_idx]; // t_0
 
     unsigned int w_player = is_even ? 0 : 1;
