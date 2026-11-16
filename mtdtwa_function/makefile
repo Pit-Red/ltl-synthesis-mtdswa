@@ -16,6 +16,7 @@ BIN_SYNTH       := synth_runner  # test_synth.cc    – random LTL vs ltlsynt va
 BIN_BENCH       := bench_runner  # test_bench.cc    – benchmark swa vs ltlsynt with timing
 BIN_TLSF        := tlsf_runner   # test_tlsf.cc     – solve a single TLSF benchmark
 BIN_TLSF_BATCH  := tlsf_batch    # test_tlsf_batch  – solve a folder of TLSF benchmarks
+BIN_TREES       := tree_check    # check_trees.cc   – feasible vs Zielonka tree on random automata
 
 # =============================================================================
 # Sources
@@ -37,6 +38,8 @@ SRCS_TLSF       := tests-tlsf/test_tlsf.cc              \
 SRCS_TLSF_BATCH := tests-tlsf/test_tlsf_batch.cc        \
                    tests-tlsf/extract_tlsf_info.cc       \
                    $(CORE_SRCS)
+SRCS_TREES      := tests-randaut/check_trees.cc         \
+                   $(CORE_SRCS)
 
 # =============================================================================
 # Object & dependency files (auto-generated under build/)
@@ -46,14 +49,16 @@ OBJS_SYNTH      := $(SRCS_SYNTH:%.cc=$(BUILD_DIR)/%.o)
 OBJS_BENCH      := $(SRCS_BENCH:%.cc=$(BUILD_DIR)/%.o)
 OBJS_TLSF       := $(SRCS_TLSF:%.cc=$(BUILD_DIR)/%.o)
 OBJS_TLSF_BATCH := $(SRCS_TLSF_BATCH:%.cc=$(BUILD_DIR)/%.o)
+OBJS_TREES      := $(SRCS_TREES:%.cc=$(BUILD_DIR)/%.o)
 
-DEPS := $(OBJS_MAIN:.o=.d) $(OBJS_SYNTH:.o=.d) $(OBJS_BENCH:.o=.d) $(OBJS_TLSF:.o=.d) $(OBJS_TLSF_BATCH:.o=.d)
+DEPS := $(OBJS_MAIN:.o=.d) $(OBJS_SYNTH:.o=.d) $(OBJS_BENCH:.o=.d) $(OBJS_TLSF:.o=.d) $(OBJS_TLSF_BATCH:.o=.d) \
+        $(OBJS_TREES:.o=.d)
 
 # =============================================================================
 # Default: build everything
 # =============================================================================
 .PHONY: all
-all: $(BIN_MAIN) $(BIN_SYNTH) $(BIN_BENCH) $(BIN_TLSF) $(BIN_TLSF_BATCH)
+all: $(BIN_MAIN) $(BIN_SYNTH) $(BIN_BENCH) $(BIN_TLSF) $(BIN_TLSF_BATCH) $(BIN_TREES)
 
 # =============================================================================
 # Link rules
@@ -71,6 +76,9 @@ $(BIN_TLSF): $(OBJS_TLSF)
 	$(CXX) $^ -o $@ $(LDFLAGS) $(LDLIBS)
 
 $(BIN_TLSF_BATCH): $(OBJS_TLSF_BATCH)
+	$(CXX) $^ -o $@ $(LDFLAGS) $(LDLIBS)
+
+$(BIN_TREES): $(OBJS_TREES)
 	$(CXX) $^ -o $@ $(LDFLAGS) $(LDLIBS)
 
 # =============================================================================
@@ -127,6 +135,13 @@ tlsf-batch: $(BIN_TLSF_BATCH)
 tlsf-sanity: $(BIN_TLSF)
 	bash tests-tlsf/scripts/run_suite.sh -r -t 60 -o $(BUILD_DIR)/tlsf-sanity tests-tlsf/sanity
 
+# The MTDSWA solver's two trees (feasible, Zielonka) on random deterministic
+# automata of several acceptance families; fails unless every winning
+# region agrees.  ARGS="N SEED": N automata per configuration (default 300).
+.PHONY: tree-check
+tree-check: $(BIN_TREES)
+	./$(BIN_TREES) $(ARGS)
+
 # =============================================================================
 # Debug build  (rebuilds all objects with -g -O0)
 # =============================================================================
@@ -152,6 +167,6 @@ sanitize: clean all
 # =============================================================================
 .PHONY: clean
 clean:
-	rm -rf $(BUILD_DIR) $(BIN_MAIN) $(BIN_SYNTH) $(BIN_BENCH) $(BIN_TLSF) $(BIN_TLSF_BATCH)
+	rm -rf $(BUILD_DIR) $(BIN_MAIN) $(BIN_SYNTH) $(BIN_BENCH) $(BIN_TLSF) $(BIN_TLSF_BATCH) $(BIN_TREES)
 
 -include $(DEPS)

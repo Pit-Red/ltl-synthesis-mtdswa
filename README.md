@@ -1,6 +1,6 @@
 # ltl-synthesis-mtd(twa/swa)
 
-Game-theoretic LTL synthesis using multi-tape deterministic automata, built on top of the [Spot](https://spot.lrde.epita.fr/) formal verification library.
+Game-theoretic LTL synthesis using deterministic automata represented with multi-terminal BDDs (MTBDDs), built on top of the [Spot](https://spot.lrde.epita.fr/) formal verification library.
 
 Given an LTL specification and a partition of atomic propositions into controllable (system) and uncontrollable (environment), the solver determines whether the specification is realizable and computes the set of winning states.
 
@@ -66,7 +66,7 @@ make sanitize   # AddressSanitizer + UBSan build
 make clean      # Remove build artifacts
 ```
 
-This produces four binaries:
+This produces these binaries:
 
 | Binary | Description |
 |--------|-------------|
@@ -74,6 +74,7 @@ This produces four binaries:
 | `synth_runner` | Generates random LTL formulas and compares results against `ltlsynt` |
 | `tlsf_runner` | Solves a single TLSF file with MTDSWA and compares the verdict with `ltlsynt` |
 | `tlsf_batch` | Same for every TLSF file under a folder; writes `results.csv` |
+| `tree_check` | Cross-checks the MTDSWA solver's two trees (feasible, Zielonka) on random automata |
 
 ## Usage
 
@@ -97,6 +98,11 @@ make synth-swa ARGS="r1,r2 g1,g2 42 20"    # MTDSWA only
 make tlsf ARGS="path/to/spec.tlsf"
 make tlsf-batch ARGS="path/to/benchmark/folder/"
 make tlsf-sanity                       # small specs with known answers
+
+# The MTDSWA solver's feasible tree against Spot's Zielonka tree: the same
+# winning region on random deterministic automata (7 acceptance families,
+# state- and transition-based); ARGS="N SEED", N automata per configuration
+make tree-check
 ```
 
 The solver backend can also be controlled via the `EL_SOLVER` environment variable: `twa`, `swa`, or `both` (default).
@@ -110,7 +116,10 @@ Since `ltlsynt` cannot solve Moore games, the reference first converts the
 specification to Mealy semantics with `syfco -os mealy`. Exit code:
 0 = match, 1 = mismatch, 2 = inconclusive (error or timeout).
 `--no-ltlsynt` and `--ltlsynt-only` run one side; `--ltlsynt-opts='...'`
-passes options to ltlsynt (e.g. `--algo=acd`).
+passes options to ltlsynt (e.g. `--algo=acd`). `--tree=zielonka` makes
+MTDSWA recurse over Spot's Zielonka tree instead of the feasible tree (see
+the algorithm overview); `run_suite.sh -z zielonka` and
+`bench_runner ... --tree=zielonka` do the same.
 
 For many files, `tests-tlsf/scripts/run_suite.sh` runs MTDSWA and ltlsynt
 on each file as two separate processes with the same time and memory limit,
@@ -136,7 +145,7 @@ inside the process) together with where the time is spent:
 | | MTDSWA | ltlsynt |
 |---|---|---|
 | Comparable total | `translate` + `SolveAutEL_swa` | ltlsynt's own `total_time` (`--csv`) |
-| Parts | `translate` (LTL to deterministic automaton), `sbacc`, `setup`, `build` (MTDSWA), `zielonka` (tree), `solve` (of which `attractor`) | `trans`, `split`, `todpa`, `solve`, rest = simplification/decomposition/bypass |
+| Parts | `translate` (LTL to deterministic automaton), `sbacc`, `setup`, `build` (MTDSWA), `tree` (successor graph for the feasible tree, or the Zielonka tree), `solve` (of which `attractor` and, for the feasible tree, `search`: computing children) | `trans`, `split`, `todpa`, `solve`, rest = simplification/decomposition/bypass |
 | Not included | syfco, formula parsing, process start-up (reported separately) | the same |
 
 `SolveAutEL_swa` fills a `SwaSolveStats` (sub-times, sizes, attractor
@@ -189,6 +198,7 @@ EL_TRACE=1 ./el_solver "GF a & GF b" "a"
 mtdtwa_function/
 ├── solve_el_aut.cc/hh          Core EL game solver — MTDTWA backend (SolveAutEL)
 ├── solve_el_aut_swa.cc/hh      Core EL game solver — MTDSWA backend (SolveAutEL_swa)
+├── feasible_tree.hh            Feasible tree: children from the cycles of the current trap
 ├── HierachicalChecker.cc/hh    Acceptance condition checker
 ├── test.cc                     el_solver entry point
 ├── mtdtwa_attractor.cc         Attractor computation binary
@@ -199,6 +209,8 @@ mtdtwa_function/
 │   ├── test_synth.cc           synth_runner entry point
 │   ├── ltlgen.cc/hh            Random LTL formula generator
 │   └── ltlsynt.cc/hh           ltlsynt CLI wrapper
+├── tests-randaut/              Random automata tests
+│   └── check_trees.cc          tree_check: feasible vs Zielonka tree
 └── tests-tlsf/                 TLSF benchmark tests
     ├── test_tlsf.cc            tlsf_runner entry point
     ├── test_tlsf_batch.cc      tlsf_batch entry point
@@ -210,13 +222,14 @@ mtdtwa_function/
 ## Algorithm overview
 
 1. Parse the LTL formula and build a deterministic complete TWA using Spot
-2. Convert the TWA to a multi-tape deterministic automaton:
+2. Convert the TWA to an MTBDD-based deterministic automaton (the transitions of each state are one multi-terminal BDD over the atomic propositions, whose leaves are the successors):
    - **MTDTWA path**: `spot::dtwa_to_mtdtwa` (transition-based acceptance)
    - **MTDSWA path**: `spot::sbacc` (converts acceptance marks from edges to states) + `spot::dtwa_to_mtdswa` + `sinks_as_states()` (state-based acceptance)
-3. Build a Zielonka tree from the acceptance condition
-4. Recursively solve the Emerson-Lei game over the Zielonka tree nodes
-5. Compute attractors using BDD quantification — Player 0 (system) existentially quantifies over controllable variables, Player 1 (environment) over uncontrollable ones
-6. Return the set of winning states for Player 0
+3. Recursively solve the Emerson-Lei game over a tree of color sets of alternating polarity:
+   - **MTDTWA path**: the Zielonka tree of the acceptance condition (children of a color set: its maximal subsets of opposite polarity)
+   - **MTDSWA path**: by default the *feasible tree* (`feasible_tree.hh`): the children of a color set C are the maximal color sets of opposite polarity that a cycle of the game can realize, i.e. the colors of SCCs among the states of the current trap whose colors lie within C. They are computed during solving, from the current trap, by an SCC search: an SCC whose colors D have C's polarity is searched again on its states whose colors lie within a maximal subset of D of opposite polarity (no Zielonka tree is built). The feasible tree is usually much smaller than the Zielonka tree. `SwaTree::Zielonka` (`--tree=zielonka`) uses Spot's Zielonka tree instead; both give the same winning set
+4. Compute attractors using BDD quantification — Player 0 (system) existentially quantifies over controllable variables, Player 1 (environment) over uncontrollable ones
+5. Return the set of winning states for Player 0
 
 ### MTDSWA sink handling
 

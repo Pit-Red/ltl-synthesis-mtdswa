@@ -87,16 +87,36 @@ static std::vector<std::string> split_csv(const std::string& s) {
 
 int main(int argc, char const *argv[])
 {
+    // --tree=feasible|zielonka may appear anywhere; the rest is positional.
+    SwaTree tree = SwaTree::Feasible;
+    std::vector<const char*> args;
+    for (int i = 0; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a.rfind("--tree=", 0) != 0) {
+            args.push_back(argv[i]);
+        } else if (a == "--tree=zielonka") {
+            tree = SwaTree::Zielonka;
+        } else if (a != "--tree=feasible") {
+            std::cerr << "Unknown tree: " << a << "\n";
+            return 1;
+        }
+    }
+    argc = args.size();
+    argv = args.data();
+
     if (argc < 5) {
         std::cerr << "Usage: " << argv[0]
-                  << " <inputs> <outputs> <seed> <n_samples> [tree_size] [csv_output]\n"
+                  << " <inputs> <outputs> <seed> <n_samples> [tree_size] [csv_output]"
+                     " [--tree=feasible|zielonka]\n"
                   << "\n"
                   << "  <inputs>      Comma-separated input APs   (e.g. r1,r2)\n"
                   << "  <outputs>     Comma-separated output APs  (e.g. g1,g2)\n"
                   << "  <seed>        Random seed for formula generation\n"
                   << "  <n_samples>   Number of random formulas to test\n"
                   << "  [tree_size]   Formula tree size (default: 100)\n"
-                  << "  [csv_output]  Path for CSV results file (default: bench_results.csv)\n";
+                  << "  [csv_output]  Path for CSV results file (default: bench_results.csv)\n"
+                  << "  --tree=NAME   tree the MTDSWA solver recurses over: feasible (default)\n"
+                  << "                or zielonka\n";
         return 1;
     }
 
@@ -151,7 +171,7 @@ int main(int argc, char const *argv[])
         try {
             spot::twa_graph_ptr warm = generate_automata(
                 formulas.front(), synt_opts.inputs, synt_opts.outputs);
-            (void) SolveAutEL_swa(warm, synt_opts.outputs);
+            (void) SolveAutEL_swa(warm, synt_opts.outputs, nullptr, tree);
         } catch (...) {
             // Ignore: the real run reports any error for this formula.
         }
@@ -194,7 +214,7 @@ int main(int argc, char const *argv[])
                 br.acceptance = acc_ss.str();
             }
 
-            StateSet w_partition_swa = SolveAutEL_swa(automaton, synt_opts.outputs, &br.swa);
+            StateSet w_partition_swa = SolveAutEL_swa(automaton, synt_opts.outputs, &br.swa, tree);
             br.swa_ms = br.translate_ms + br.swa.total_ms;
 
             int starting_state = 0;
@@ -234,9 +254,10 @@ int main(int argc, char const *argv[])
     std::ofstream csv(csv_path);
     csv << "formula,num_states,acceptance,ltlsynt_realizable,swa_realizable,"
         << "ltlsynt_total_ms,mtdswa_total_ms,speedup,"
-        << "m_translate_ms,m_sbacc_ms,m_setup_ms,m_build_ms,m_zielonka_ms,m_solve_ms,m_attractor_ms,"
+        << "m_translate_ms,m_sbacc_ms,m_setup_ms,m_build_ms,m_tree_ms,m_solve_ms,m_attractor_ms,"
+        << "m_search_ms,"
         << "l_trans_ms,l_split_ms,l_todpa_ms,l_solve_ms,"
-        << "mtdswa_roots,acc_sets,zielonka_nodes,recursive_calls,attractor_calls,"
+        << "mtdswa_roots,acc_sets,tree,tree_nodes,searches,recursive_calls,attractor_calls,"
         << "attractor_rounds,quantify_calls,"
         << "l_algo,l_subspecs,l_max_trans_states,l_max_game_states,"
         << "match,error,error_msg\n";
@@ -260,11 +281,12 @@ int main(int argc, char const *argv[])
             << std::setprecision(4) << speedup << ","
             << std::setprecision(3)
             << r.translate_ms << "," << w.sbacc_ms << "," << w.setup_ms << ","
-            << w.build_ms << "," << w.zielonka_ms << "," << w.solve_ms << ","
-            << w.attractor_ms << ","
+            << w.build_ms << "," << w.tree_ms << "," << w.solve_ms << ","
+            << w.attractor_ms << "," << w.search_ms << ","
             << l.ms("sum_trans_time") << "," << l.ms("sum_split_time") << ","
             << l.ms("sum_todpa_time") << "," << l.ms("sum_solve_time") << ","
-            << w.mtdswa_roots << "," << w.acc_sets << "," << w.zielonka_nodes << ","
+            << w.mtdswa_roots << "," << w.acc_sets << "," << swa_tree_name(tree) << ","
+            << w.tree_nodes << "," << w.searches << ","
             << w.recursive_calls << "," << w.attractor_calls << ","
             << w.attractor_rounds << "," << w.quantify_calls << ","
             << l.get("algo") << "," << l.get("subspecs") << ","
@@ -336,13 +358,13 @@ int main(int argc, char const *argv[])
                   << std::setprecision(2) << ltlsynt_total / swa_total << "x\n";
 
         // Where the time goes, summed over all non-error formulas.
-        double tr = 0, sb = 0, se = 0, bu = 0, zi = 0, so = 0, at = 0;
+        double tr = 0, sb = 0, se = 0, bu = 0, zi = 0, so = 0, at = 0, sr = 0;
         double lt = 0, ls = 0, lp = 0, lv = 0;
         for (const auto& r : results) {
             if (r.error) continue;
             tr += r.translate_ms; sb += r.swa.sbacc_ms; se += r.swa.setup_ms;
-            bu += r.swa.build_ms; zi += r.swa.zielonka_ms; so += r.swa.solve_ms;
-            at += r.swa.attractor_ms;
+            bu += r.swa.build_ms; zi += r.swa.tree_ms; so += r.swa.solve_ms;
+            at += r.swa.attractor_ms; sr += r.swa.search_ms;
             auto pos = [](double x) { return x < 0 ? 0.0 : x; };
             lt += pos(r.ltlsynt.ms("sum_trans_time")); ls += pos(r.ltlsynt.ms("sum_split_time"));
             lp += pos(r.ltlsynt.ms("sum_todpa_time")); lv += pos(r.ltlsynt.ms("sum_solve_time"));
@@ -351,9 +373,9 @@ int main(int argc, char const *argv[])
         std::cout << std::setprecision(1)
                   << "\nWhere MTDSWA time goes:  translate " << pct(tr, swa_total)
                   << "%  sbacc " << pct(sb, swa_total) << "%  setup " << pct(se, swa_total)
-                  << "%  build " << pct(bu, swa_total) << "%  zielonka " << pct(zi, swa_total)
+                  << "%  build " << pct(bu, swa_total) << "%  tree " << pct(zi, swa_total)
                   << "%  solve " << pct(so, swa_total) << "% (attractors "
-                  << pct(at, swa_total) << "%)\n"
+                  << pct(at, swa_total) << "%, children search " << pct(sr, swa_total) << "%)\n"
                   << "Where ltlsynt time goes: trans " << pct(lt, ltlsynt_total)
                   << "%  split " << pct(ls, ltlsynt_total) << "%  todpa " << pct(lp, ltlsynt_total)
                   << "%  solve " << pct(lv, ltlsynt_total) << "%  other "

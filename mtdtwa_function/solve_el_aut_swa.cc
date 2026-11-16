@@ -2,6 +2,7 @@
 
 #include "HierachicalChecker.hh"
 #include "solve_el_aut_swa.hh"
+#include "feasible_tree.hh"
 
 #include <spot/twaalgos/zlktree.hh>
 #include <spot/twaalgos/mtdswa.hh>
@@ -24,6 +25,7 @@
 #include <utility>
 #include <cstdlib>
 #include <chrono>
+#include <memory>
 
 // =========================================================================
 // Tracing infrastructure — enable with EL_TRACE=1 environment variable
@@ -497,6 +499,199 @@ restart:
 
 }
 
+// =========================================================================
+// The same recursion over the feasible tree (feasible_tree.hh).  A node is
+// a set of colors.  The children are computed from the current trap
+// V \ (W u L), when they are needed:
+//   - a node's children on entry and after every restart (L has grown);
+//   - a child's own children at every iteration of the fixpoint loop, in
+//     the trap V \ (W[2j] u L).
+// =========================================================================
+static feasible::FeasibleTree* global_ftree = nullptr;
+
+// Children of the node in the trap V \ (a u b).
+static std::vector<Mark>
+feasible_children(const StateSet& a, const StateSet& b, Mark node)
+{
+    const auto t0 = SwaClock::now();
+    std::vector<char> in_trap(global_states->size(), 1);
+    for (auto v : a) in_trap[v] = 0;
+    for (auto v : b) in_trap[v] = 0;
+    std::vector<Mark> children = global_ftree->children_in(in_trap, node);
+    if (global_stats) {
+        global_stats->searches += 1;
+        global_stats->search_ms += ms_since(t0);
+    }
+    return children;
+}
+
+static std::string fmt_children(const std::vector<Mark>& children)
+{
+    std::ostringstream o;
+    o << "[";
+    for (size_t i = 0; i < children.size(); ++i)
+        o << (i ? ", " : "") << children[i];
+    o << "]";
+    return o.str();
+}
+
+static StateSet
+SolveAutEL_swa_ft(
+    StateSet& w_partition,
+    StateSet& l_partition,
+    Mark node,              // the current node: a set of colors
+    HierachicalChecker* hc,
+    const bool is_even
+)
+{
+    if (global_stats)
+        global_stats->recursive_calls += 1;
+
+    // Empty trap: see SolveAutEL_swa_t.
+    if (w_partition.size() + l_partition.size() == global_states->size()) {
+        TRACE(CLR_DIM "SolveAutEL_swa_ft colors=" << node
+              << ": empty trap, return W" CLR_RESET "\n");
+        return w_partition;
+    }
+
+    const unsigned int w_player = is_even ? 0 : 1;
+    const unsigned int l_player = is_even ? 1 : 0;
+
+    TRACE(CLR_BOLD CLR_CYAN "┌─ SolveAutEL_swa_ft" CLR_RESET
+          " colors=" << node
+          << " w_player=" << fmt_player(w_player)
+          << " l_player=" << fmt_player(l_player) << "\n");
+    TRACE("  W=" << fmt_set(w_partition)
+          << "  L=" << fmt_set(l_partition)
+          << "  V=" << fmt_set(*global_states) << "\n");
+    ++trace_depth;
+
+restart:
+    {
+        const std::vector<Mark> children =
+            feasible_children(w_partition, l_partition, node);
+        TRACE("  children " << fmt_children(children) << "\n");
+
+        // Leaf: every cycle in the trap has the node's polarity.
+        if (children.empty()) {
+            StateSet base_result = difference_statesets_swa(*global_states, l_partition);
+            TRACE(CLR_YELLOW "└ LEAF" CLR_RESET " -> return V\\L = "
+                  << fmt_set(base_result) << "\n");
+            --trace_depth;
+            return base_result;
+        }
+
+        StateSet result = difference_statesets_swa(*global_states, l_partition);
+        for (const Mark child : children) {
+            TRACE(CLR_BOLD CLR_BLUE "├─ child" CLR_RESET
+                  " colors=" << child << "\n");
+
+            HierachicalChecker* hc_prime = hc->new_instance(node - child, w_player);
+            struct HcGuard { HierachicalChecker* p; ~HcGuard() { delete p; } } hc_prime_guard{hc_prime};
+
+            StateSetList W{1};
+            TRACE(CLR_MAGENTA "  initial attractor for " << fmt_player(w_player)
+                  << CLR_RESET "\n");
+            W[0] = attractor_states_swa(
+                *global_mtdswa,
+                *hc_prime,
+                *global_controllable_var_names,
+                w_partition,
+                l_partition,  // excluded: states already marked as losing
+                w_player
+            );
+            TRACE("  W[0] = " << fmt_set(W[0]) << "\n");
+
+            int j = 0;
+            for (; j == 0 || W[2*j] != W[2*j-2]; j++) {
+                W.resize(2*j + 3);
+                TRACE(CLR_BOLD "├─ fixed-point iter j=" << j << CLR_RESET
+                      << "  W[" << 2*j << "]=" << fmt_set(W[2*j]) << "\n");
+                W[2*j + 1] = W[2*j];
+
+                const std::vector<Mark> grandchildren =
+                    feasible_children(W[2*j], l_partition, child);
+                TRACE("  grandchildren " << fmt_children(grandchildren) << "\n");
+
+                for (const Mark grandchild : grandchildren) {
+                    TRACE(CLR_CYAN "  ├ grandchild" CLR_RESET
+                          " colors=" << grandchild << "\n");
+                    HierachicalChecker* hc_double_prime = hc_prime->new_instance(child - grandchild);
+                    struct HcGuard2 { HierachicalChecker* p; ~HcGuard2() { delete p; } } hc_double_prime_guard{hc_double_prime};
+
+                    TRACE("    L-attractor for " << fmt_player(l_player) << "\n");
+                    StateSet L = attractor_states_swa(
+                        *global_mtdswa,
+                        *hc_double_prime,
+                        *global_controllable_var_names,
+                        l_partition,
+                        W[2*j],  // excluded: states already marked as winning
+                        l_player
+                    );
+                    TRACE("    L = " << fmt_set(L) << "\n");
+
+                    W[2*j + 1] = SolveAutEL_swa_ft(
+                        W[2*j],
+                        L,
+                        grandchild,
+                        hc_double_prime,
+                        is_even
+                    );
+                    TRACE("    returned W[" << 2*j+1 << "] = "
+                          << fmt_set(W[2*j + 1]) << "\n");
+                    if (W[2*j + 1] != W[2*j]) {
+                        TRACE("    " CLR_RED "W shrunk!" CLR_RESET
+                              " -> break grandchildren loop\n");
+                        break;
+                    }
+                }
+
+                TRACE("  W-attractor for " << fmt_player(w_player) << "\n");
+                W[2*j + 2] = attractor_states_swa(
+                    *global_mtdswa,
+                    *hc_prime,
+                    *global_controllable_var_names,
+                    W[2*j + 1],
+                    l_partition,  // excluded: states already marked as losing
+                    w_player
+                );
+                TRACE("  W[" << 2*j+2 << "] = " << fmt_set(W[2*j + 2]) << "\n");
+            }
+
+            TRACE("  fixed-point converged at j=" << j
+                  << "  W[" << 2*j << "]=" << fmt_set(W[2*j]) << "\n");
+
+            if (W[2*j].size() + l_partition.size() != global_states->size()) {
+                StateSet new_l_seed = union_statesets_swa(l_partition, difference_statesets_swa(*global_states, W[2*j]));
+                l_partition = attractor_states_swa(
+                    *global_mtdswa,
+                    *hc,
+                    *global_controllable_var_names,
+                    new_l_seed,
+                    w_partition,  // excluded: states already marked as winning
+                    l_player
+                );
+                TRACE(CLR_RED CLR_BOLD "  RESTART" CLR_RESET
+                      " l_partition = " << fmt_set(l_partition)
+                      << ", children recomputed\n");
+                goto restart;
+            }
+
+            result = W[2*j];
+        }
+
+        TRACE(CLR_GREEN CLR_BOLD "└ RETURN" CLR_RESET " "
+              << fmt_set(result) << "\n");
+        --trace_depth;
+        return result;
+    }
+}
+
+const char* swa_tree_name(SwaTree tree)
+{
+    return tree == SwaTree::Zielonka ? "zielonka" : "feasible";
+}
+
 std::vector<std::string> get_inverted_variable_names_swa(
     const std::vector<std::string>& controllable_var_names,
     const std::vector<spot::formula>& atomic_prop
@@ -519,7 +714,8 @@ StateSet
 SolveAutEL_swa(
     spot::twa_graph_ptr aut,
     std::vector<std::string> controllable_vars_names,
-    SwaSolveStats* stats
+    SwaSolveStats* stats,
+    SwaTree tree
 )
 {
     // Statistics are optional; use a local sink so the code below can
@@ -581,13 +777,25 @@ SolveAutEL_swa(
         aut_states.insert(i);
     }
     global_states = &aut_states;
+    // The tree's root is the set of all colors.  If the acceptance
+    // condition accepts it (as zielonka_tree::is_even()), the recursion's
+    // w_player is player 0, otherwise player 1.
+    const spot::acc_cond& acc = aut->acc();
+    const bool root_even = acc.accepting(acc.all_sets());
+    st.tree = tree;
     t0 = SwaClock::now();
-    ZlPtr zl_tree = new spot::zielonka_tree(aut->acc());
-    st.zielonka_ms = ms_since(t0);
-    st.zielonka_nodes = zl_tree->nodes_.size();
+    std::unique_ptr<spot::zielonka_tree> zl_tree;
+    std::unique_ptr<feasible::FeasibleTree> ftree;
+    if (tree == SwaTree::Zielonka) {
+        zl_tree = std::make_unique<spot::zielonka_tree>(acc);
+        st.tree_nodes = zl_tree->nodes_.size();
+    } else {
+        ftree = std::make_unique<feasible::FeasibleTree>(mtdswa, acc);
+    }
+    st.tree_ms = ms_since(t0);
     // The accepting player is the one who benefits from the acceptance
-    // condition being satisfied — determined by the Zielonka tree root parity.
-    global_accepting_player = zl_tree->is_even() ? 0 : 1;
+    // condition being satisfied.
+    global_accepting_player = root_even ? 0 : 1;
     HierachicalChecker* hc = new HierachicalChecker();
     StateSet w_partition = {};
     StateSet l_partition = {};
@@ -607,32 +815,33 @@ SolveAutEL_swa(
         std::cerr << "Uncontrollable:   ";
         for (const auto& c : inverted_controllable_var_names) std::cerr << c << " ";
         std::cerr << "\n";
-        std::cerr << "Zlk tree is_even: " << zl_tree->is_even()
-                  << "  branches: " << zl_tree->num_branches()
-                  << "  nodes: " << zl_tree->nodes_.size() << "\n";
+        std::cerr << "Tree:             " << swa_tree_name(tree)
+                  << "  root even: " << root_even;
+        if (tree == SwaTree::Zielonka)
+            std::cerr << "  branches: " << zl_tree->num_branches()
+                      << "  nodes: " << zl_tree->nodes_.size();
+        std::cerr << "\n";
         std::cerr << "------------------------------------------------------------\n\n";
         trace_depth = 0;
     }
 
     t0 = SwaClock::now();
-    StateSet result = SolveAutEL_swa_t(
-        w_partition,
-        l_partition,
-        zl_tree,
-        0,
-        hc,
-        zl_tree->is_even()
-    );
+    global_ftree = ftree.get();
+    StateSet result = tree == SwaTree::Zielonka
+        ? SolveAutEL_swa_t(w_partition, l_partition, zl_tree.get(), 0, hc, root_even)
+        : SolveAutEL_swa_ft(w_partition, l_partition, acc.all_sets(), hc, root_even);
+    global_ftree = nullptr;
 
     // The algorithm returns w_player's winning set.  When is_even is
     // false, w_player is 1 (env), so we must complement to get player 0's
     // (sys) winning set, which is what the caller expects.
-    if (!zl_tree->is_even())
+    if (!root_even)
         result = difference_statesets_swa(aut_states, result);
     st.solve_ms = ms_since(t0);
+    if (tree == SwaTree::Feasible)
+        st.tree_nodes = ftree->opposite_subsets_computed();
 
     delete hc;
-    delete zl_tree;
     st.total_ms = ms_since(total_t0);
     global_stats = nullptr;
     return result;

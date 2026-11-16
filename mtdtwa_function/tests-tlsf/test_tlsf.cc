@@ -144,10 +144,12 @@ static void print_usage(const char* prog) {
         "                            mtdswa (default), or ltlsynt's back-ends via\n"
         "                            Spot's library: lar, acd (Mealy only; implies\n"
         "                            --no-ltlsynt)\n"
+        "  --tree=NAME               tree the MTDSWA solver recurses over:\n"
+        "                            feasible (default) or zielonka\n"
         "  --png                     write img/zl_tree.png\n"
         "\n"
         "Timing (wall clock, ms, in-process):\n"
-        "  time.mtdswa.total_ms = translate + sbacc + setup + build + zielonka + solve.\n"
+        "  time.mtdswa.total_ms = translate + sbacc + setup + build + tree + solve.\n"
         "    It excludes syfco and formula parsing (reported separately), as\n"
         "    ltlsynt's own total excludes process start-up and parsing.\n"
         "  time.ltlsynt.total_ms is ltlsynt's self-reported total_time (--csv).\n"
@@ -166,6 +168,7 @@ int main(int argc, char const *argv[])
     std::string ltlsynt_opts;
     std::string trans_opts;
     std::string backend = "mtdswa";
+    std::string tree_name = "feasible";
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--png") png = true;
@@ -179,11 +182,16 @@ int main(int argc, char const *argv[])
             trans_opts = a.substr(13);
         else if (a.rfind("--backend=", 0) == 0)
             backend = a.substr(10);
+        else if (a.rfind("--tree=", 0) == 0)
+            tree_name = a.substr(7);
         else if (a.rfind("--", 0) == 0 || !path.empty()) { path.clear(); break; }
         else path = a;
     }
     if (backend != "mtdswa" && backend != "lar" && backend != "acd")
         path.clear();
+    if (tree_name != "feasible" && tree_name != "zielonka")
+        path.clear();
+    const SwaTree tree = tree_name == "zielonka" ? SwaTree::Zielonka : SwaTree::Feasible;
     if (backend != "mtdswa")
         run_ltlsynt = false;
     if (path.empty() || (!run_mtdswa && !run_ltlsynt)) {
@@ -290,23 +298,26 @@ int main(int argc, char const *argv[])
             // specification is realizable iff state 0 is winning.
             std::cout << "Solving with MTDSWA...\n";
             SwaSolveStats st;
-            StateSet win = SolveAutEL_swa(aut, info.outputs, &st);
+            StateSet win = SolveAutEL_swa(aut, info.outputs, &st, tree);
             swa_realizable = win.count(0) > 0;
             std::cout << "Realizable (mtdswa): " << (swa_realizable ? "Yes" : "No") << "\n";
 
             print_time("mtdswa.sbacc", st.sbacc_ms);
             print_time("mtdswa.setup", st.setup_ms);
             print_time("mtdswa.build", st.build_ms);
-            print_time("mtdswa.zielonka", st.zielonka_ms);
+            print_time("mtdswa.tree", st.tree_ms);
             print_time("mtdswa.solve", st.solve_ms);
             print_time("mtdswa.attractor", st.attractor_ms);
+            print_time("mtdswa.search", st.search_ms);
             print_time("mtdswa.solver", st.total_ms);
             print_time("mtdswa.total", translate_ms + st.total_ms);
             print_stat("mtdswa.aut_states", aut->num_states());
             print_stat("mtdswa.sbacc_states", st.sbacc_states);
             print_stat("mtdswa.mtdswa_roots", st.mtdswa_roots);
             print_stat("mtdswa.acc_sets", st.acc_sets);
-            print_stat("mtdswa.zielonka_nodes", st.zielonka_nodes);
+            print_stat("mtdswa.tree", swa_tree_name(st.tree));
+            print_stat("mtdswa.tree_nodes", st.tree_nodes);
+            print_stat("mtdswa.searches", st.searches);
             print_stat("mtdswa.recursive_calls", st.recursive_calls);
             print_stat("mtdswa.attractor_calls", st.attractor_calls);
             print_stat("mtdswa.attractor_rounds", st.attractor_rounds);

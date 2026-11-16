@@ -10,25 +10,42 @@
 using StateSet = std::unordered_set<spot::twa_graph::state_num>;
 
 /**
+ * The tree of color sets the solver recurses over.
+ *   Feasible  children computed during solving: the maximal color sets of
+ *             opposite polarity realized by a cycle in the current trap
+ *             (feasible_tree.hh); default
+ *   Zielonka  Spot's Zielonka tree of the acceptance condition, built
+ *             before solving
+ */
+enum class SwaTree { Feasible, Zielonka };
+
+/**
  * Where SolveAutEL_swa spends its time (wall clock, milliseconds) and how
  * big the intermediate structures are.  Filled only if a pointer is passed.
  * The phases add up to total_ms (up to timer overhead):
  *   sbacc     spot::sbacc (move acceptance marks from edges to states)
  *   setup     variable lists and BDDs of the two players
  *   build     dtwa_to_mtdswa + sinks_as_states + accepting-sink detection
- *   zielonka  Zielonka tree of the acceptance condition
- *   solve     recursive Emerson-Lei game solving; attractor_ms is the part
- *             of it spent inside attractor computations
+ *   tree      before solving: Feasible: the successor graph of the MTDSWA
+ *             (for the cycle search); Zielonka: Spot's Zielonka tree
+ *   solve     recursive Emerson-Lei game solving.  Parts of it:
+ *             attractor_ms, time inside attractor computations;
+ *             search_ms, time computing children (Feasible only)
  */
 struct SwaSolveStats {
-    double sbacc_ms = 0, setup_ms = 0, build_ms = 0, zielonka_ms = 0;
-    double solve_ms = 0, attractor_ms = 0, total_ms = 0;
+    double sbacc_ms = 0, setup_ms = 0, build_ms = 0, tree_ms = 0;
+    double solve_ms = 0, attractor_ms = 0, search_ms = 0, total_ms = 0;
 
+    SwaTree tree = SwaTree::Feasible;   // the tree used
     unsigned input_states = 0;    // states of the automaton passed in
     unsigned sbacc_states = 0;    // states after sbacc
     unsigned mtdswa_roots = 0;    // MTDSWA states, including sink states
     unsigned acc_sets = 0;        // acceptance sets (colors)
-    unsigned zielonka_nodes = 0;
+    unsigned tree_nodes = 0;      // Zielonka: nodes of Spot's Zielonka
+                                  // tree (all built); Feasible: color sets
+                                  // whose maximal subsets of opposite
+                                  // polarity the children search computed
+    unsigned long searches = 0;   // children computations (Feasible)
     unsigned long recursive_calls = 0;   // calls of the recursive solver
     unsigned long attractor_calls = 0;
     unsigned long attractor_rounds = 0;  // fixpoint iterations, summed
@@ -55,13 +72,21 @@ struct SwaSolveStats {
  * @param stats
  *      Optional; if non-null, receives sub-timings and sizes.
  *
+ * @param tree
+ *      The tree the recursion follows (see SwaTree); both give the same
+ *      winning set.
+ *
  * @return
  *      The set of states from which player 0 wins.
  */
 StateSet SolveAutEL_swa(
     spot::twa_graph_ptr aut,
     std::vector<std::string> controllable_vars_names,
-    SwaSolveStats* stats = nullptr
+    SwaSolveStats* stats = nullptr,
+    SwaTree tree = SwaTree::Feasible
 );
+
+// "feasible" / "zielonka"
+const char* swa_tree_name(SwaTree tree);
 
 #endif // SOLVE_EL_AUT_SWA_HH
