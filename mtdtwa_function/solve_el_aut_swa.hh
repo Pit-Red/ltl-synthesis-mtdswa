@@ -26,20 +26,24 @@ enum class SwaTree { Feasible, Zielonka };
  *   sbacc     spot::sbacc (move acceptance marks from edges to states)
  *   setup     variable lists and BDDs of the two players
  *   build     dtwa_to_mtdswa + sinks_as_states + accepting-sink detection
- *   tree      before solving: Feasible: the successor graph of the MTDSWA
- *             (for the cycle search); Zielonka: Spot's Zielonka tree
+ *   graph     the MTBDDs of the MTDSWA as one graph, with parent links
+ *             (mtbdd_graph.hh): the attractors run on it
+ *   tree      before solving: Feasible: the successor lists of the states,
+ *             from the graph (for the cycle search), and the predecessor
+ *             lists (for the attractors); Zielonka: Spot's Zielonka tree
  *   solve     recursive Emerson-Lei game solving.  Parts of it:
  *             attractor_ms, time inside attractor computations;
  *             search_ms, time computing children (Feasible only)
  */
 struct SwaSolveStats {
-    double sbacc_ms = 0, setup_ms = 0, build_ms = 0, tree_ms = 0;
+    double sbacc_ms = 0, setup_ms = 0, build_ms = 0, graph_ms = 0, tree_ms = 0;
     double solve_ms = 0, attractor_ms = 0, search_ms = 0, total_ms = 0;
 
     SwaTree tree = SwaTree::Feasible;   // the tree used
     unsigned input_states = 0;    // states of the automaton passed in
     unsigned sbacc_states = 0;    // states after sbacc
     unsigned mtdswa_roots = 0;    // MTDSWA states, including sink states
+    unsigned graph_nodes = 0;     // internal MTBDD nodes in the graph
     unsigned acc_sets = 0;        // acceptance sets (colors)
     unsigned tree_nodes = 0;      // Zielonka: nodes of Spot's Zielonka
                                   // tree (all built); Feasible: color sets
@@ -48,8 +52,12 @@ struct SwaSolveStats {
     unsigned long searches = 0;   // children computations (Feasible)
     unsigned long recursive_calls = 0;   // calls of the recursive solver
     unsigned long attractor_calls = 0;
-    unsigned long attractor_rounds = 0;  // fixpoint iterations, summed
-    unsigned long quantify_calls = 0;    // bdd_mt_quantify_to_bool calls
+    unsigned long attractor_evals = 0;   // states evaluated from their
+                                         // root (at most once per state
+                                         // and call)
+    unsigned long attractor_steps = 0;   // internal nodes evaluated, plus
+                                         // losing parents re-checked when
+                                         // a child won
 };
 
 /**

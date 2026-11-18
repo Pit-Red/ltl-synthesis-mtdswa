@@ -254,11 +254,12 @@ int main(int argc, char const *argv[])
     std::ofstream csv(csv_path);
     csv << "formula,num_states,acceptance,ltlsynt_realizable,swa_realizable,"
         << "ltlsynt_total_ms,mtdswa_total_ms,speedup,"
-        << "m_translate_ms,m_sbacc_ms,m_setup_ms,m_build_ms,m_tree_ms,m_solve_ms,m_attractor_ms,"
+        << "m_translate_ms,m_sbacc_ms,m_setup_ms,m_build_ms,m_graph_ms,m_tree_ms,m_solve_ms,"
+        << "m_attractor_ms,"
         << "m_search_ms,"
         << "l_trans_ms,l_split_ms,l_todpa_ms,l_solve_ms,"
-        << "mtdswa_roots,acc_sets,tree,tree_nodes,searches,recursive_calls,attractor_calls,"
-        << "attractor_rounds,quantify_calls,"
+        << "mtdswa_roots,graph_nodes,acc_sets,tree,tree_nodes,searches,recursive_calls,"
+        << "attractor_calls,attractor_evals,attractor_steps,"
         << "l_algo,l_subspecs,l_max_trans_states,l_max_game_states,"
         << "match,error,error_msg\n";
     for (const auto& r : results) {
@@ -281,14 +282,15 @@ int main(int argc, char const *argv[])
             << std::setprecision(4) << speedup << ","
             << std::setprecision(3)
             << r.translate_ms << "," << w.sbacc_ms << "," << w.setup_ms << ","
-            << w.build_ms << "," << w.tree_ms << "," << w.solve_ms << ","
+            << w.build_ms << "," << w.graph_ms << "," << w.tree_ms << "," << w.solve_ms << ","
             << w.attractor_ms << "," << w.search_ms << ","
             << l.ms("sum_trans_time") << "," << l.ms("sum_split_time") << ","
             << l.ms("sum_todpa_time") << "," << l.ms("sum_solve_time") << ","
-            << w.mtdswa_roots << "," << w.acc_sets << "," << swa_tree_name(tree) << ","
+            << w.mtdswa_roots << "," << w.graph_nodes << "," << w.acc_sets << ","
+            << swa_tree_name(tree) << ","
             << w.tree_nodes << "," << w.searches << ","
             << w.recursive_calls << "," << w.attractor_calls << ","
-            << w.attractor_rounds << "," << w.quantify_calls << ","
+            << w.attractor_evals << "," << w.attractor_steps << ","
             << l.get("algo") << "," << l.get("subspecs") << ","
             << l.get("max_trans_states") << "," << l.get("max_game_states") << ","
             << (r.match ? "true" : "false") << ","
@@ -358,12 +360,13 @@ int main(int argc, char const *argv[])
                   << std::setprecision(2) << ltlsynt_total / swa_total << "x\n";
 
         // Where the time goes, summed over all non-error formulas.
-        double tr = 0, sb = 0, se = 0, bu = 0, zi = 0, so = 0, at = 0, sr = 0;
+        double tr = 0, sb = 0, se = 0, bu = 0, gr = 0, zi = 0, so = 0, at = 0, sr = 0;
         double lt = 0, ls = 0, lp = 0, lv = 0;
         for (const auto& r : results) {
             if (r.error) continue;
             tr += r.translate_ms; sb += r.swa.sbacc_ms; se += r.swa.setup_ms;
-            bu += r.swa.build_ms; zi += r.swa.tree_ms; so += r.swa.solve_ms;
+            bu += r.swa.build_ms; gr += r.swa.graph_ms; zi += r.swa.tree_ms;
+            so += r.swa.solve_ms;
             at += r.swa.attractor_ms; sr += r.swa.search_ms;
             auto pos = [](double x) { return x < 0 ? 0.0 : x; };
             lt += pos(r.ltlsynt.ms("sum_trans_time")); ls += pos(r.ltlsynt.ms("sum_split_time"));
@@ -373,7 +376,8 @@ int main(int argc, char const *argv[])
         std::cout << std::setprecision(1)
                   << "\nWhere MTDSWA time goes:  translate " << pct(tr, swa_total)
                   << "%  sbacc " << pct(sb, swa_total) << "%  setup " << pct(se, swa_total)
-                  << "%  build " << pct(bu, swa_total) << "%  tree " << pct(zi, swa_total)
+                  << "%  build " << pct(bu, swa_total) << "%  graph " << pct(gr, swa_total)
+                  << "%  tree " << pct(zi, swa_total)
                   << "%  solve " << pct(so, swa_total) << "% (attractors "
                   << pct(at, swa_total) << "%, children search " << pct(sr, swa_total) << "%)\n"
                   << "Where ltlsynt time goes: trans " << pct(lt, ltlsynt_total)

@@ -18,7 +18,7 @@
 #
 # Output columns: see HEADER below (run_suite.sh prints the same header).
 
-HEADER='file	semantics	states	mtdswa	ltlsynt	result	mtdswa_status	ltlsynt_status	expected	mtdswa_phase	m_tree	mtdswa_total_ms	ltlsynt_total_ms	m_translate_ms	m_sbacc_ms	m_setup_ms	m_build_ms	m_tree_ms	m_solve_ms	m_attractor_ms	m_search_ms	m_syfco_ms	m_parse_ms	l_trans_ms	l_split_ms	l_todpa_ms	l_solve_ms	mtdswa_wall_s	ltlsynt_wall_s	sbacc_states	mtdswa_roots	acc_sets	tree_nodes	searches	recursive_calls	attractor_calls	attractor_rounds	quantify_calls	l_algo	l_subspecs	l_max_trans_states	l_max_game_states'
+HEADER='file	semantics	states	mtdswa	ltlsynt	result	mtdswa_status	ltlsynt_status	expected	mtdswa_phase	m_tree	mtdswa_total_ms	ltlsynt_total_ms	m_translate_ms	m_sbacc_ms	m_setup_ms	m_build_ms	m_graph_ms	m_tree_ms	m_solve_ms	m_attractor_ms	m_search_ms	m_syfco_ms	m_parse_ms	l_trans_ms	l_split_ms	l_todpa_ms	l_solve_ms	mtdswa_wall_s	ltlsynt_wall_s	sbacc_states	mtdswa_roots	graph_nodes	acc_sets	tree_nodes	searches	recursive_calls	attractor_calls	attractor_evals	attractor_steps	l_algo	l_subspecs	l_max_trans_states	l_max_game_states'
 for b in lar acd; do
   HEADER+=$(printf '\t%s' ${b}_verdict ${b}_status ${b}_same_aut ${b}_total_ms ${b}_solver_ms \
             ${b}_paritize_ms ${b}_split_ms ${b}_solve_ms ${b}_parity_states ${b}_parity_colors \
@@ -95,6 +95,7 @@ row=(
   "$(val "$mlog" time.mtdswa.total_ms)" "$(val "$llog" time.ltlsynt.total_ms)"
   "$(val "$mlog" time.mtdswa.translate_ms)" "$(val "$mlog" time.mtdswa.sbacc_ms)"
   "$(val "$mlog" time.mtdswa.setup_ms)" "$(val "$mlog" time.mtdswa.build_ms)"
+  "$(val "$mlog" time.mtdswa.graph_ms)"
   "$(val "$mlog" time.mtdswa.tree_ms)" "$(val "$mlog" time.mtdswa.solve_ms)"
   "$(val "$mlog" time.mtdswa.attractor_ms)" "$(val "$mlog" time.mtdswa.search_ms)"
   "$(val "$mlog" time.mtdswa.syfco_ms)"
@@ -103,10 +104,11 @@ row=(
   "$(val "$llog" time.ltlsynt.todpa_ms)" "$(val "$llog" time.ltlsynt.solve_ms)"
   "$(printf '%.3f' "$mwall")" "$(printf '%.3f' "$lwall")"
   "$(val "$mlog" stat.mtdswa.sbacc_states)" "$(val "$mlog" stat.mtdswa.mtdswa_roots)"
+  "$(val "$mlog" stat.mtdswa.graph_nodes)"
   "$(val "$mlog" stat.mtdswa.acc_sets)" "$(val "$mlog" stat.mtdswa.tree_nodes)"
   "$(val "$mlog" stat.mtdswa.searches)"
   "$(val "$mlog" stat.mtdswa.recursive_calls)" "$(val "$mlog" stat.mtdswa.attractor_calls)"
-  "$(val "$mlog" stat.mtdswa.attractor_rounds)" "$(val "$mlog" stat.mtdswa.quantify_calls)"
+  "$(val "$mlog" stat.mtdswa.attractor_evals)" "$(val "$mlog" stat.mtdswa.attractor_steps)"
   "$(val "$llog" stat.ltlsynt.algo)" "$(val "$llog" stat.ltlsynt.subspecs)"
   "$(val "$llog" stat.ltlsynt.max_trans_states)" "$(val "$llog" stat.ltlsynt.max_game_states)"
 )

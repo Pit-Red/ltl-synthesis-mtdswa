@@ -3,6 +3,7 @@
 #include "HierarchicalChecker.hh"
 #include "solve_el_aut_swa.hh"
 #include "feasible_tree.hh"
+#include "mtbdd_graph.hh"
 
 #include <spot/twaalgos/zlktree.hh>
 #include <spot/twaalgos/mtdswa.hh>
@@ -16,6 +17,9 @@
 #include <spot/twaalgos/isdet.hh>
 #include <spot/twaalgos/sbacc.hh>
 #include <spot/graph/adjlist.hh>
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -120,7 +124,6 @@ static const HierarchicalChecker* global_hierarchical_checker = nullptr;
 static const spot::mtdswa_ptr* global_mtdswa = nullptr;
 static const StateSet* global_states = nullptr; // V
 static const std::vector<spot::formula>* global_atomic_prop = nullptr;
-static const std::vector<std::string>* global_controllable_var_names = nullptr;
 static const std::vector<std::string>* global_inverted_controllable_var_names = nullptr;
 static const spot::twa_graph_ptr* global_aut = nullptr;
 static int global_current_player = 0;
@@ -189,13 +192,274 @@ bdd variables_to_bdd_swa(const spot::twa_graph_ptr& aut, const std::vector<std::
 }
 
 
+// =========================================================================
+// Attractor computation, on the MTBDD graph (mtbdd_graph.hh) built once per
+// solve.  The attractor of a player is the least fixpoint of: a state that
+// is not excluded is winning if it is in the seed, if its colors are
+// winning for the player, or if the player wins its MTBDD with the winning
+// states as the winning leaves (a node is an OR node if the player chooses
+// its variable, an AND node otherwise).
+//
+// A state is evaluated top-down from its root, stopping at the first child
+// that decides a node (a winning child of an OR node, a losing child of an
+// AND node); every node visited keeps its value for the call, and a state
+// is evaluated at most once per call.  A node found losing depends on
+// children that were losing: an OR node on both, an AND node on the first
+// losing one (the other one may not have been visited).  So when a node or
+// a state becomes winning, its parents found losing in this call are
+// re-checked, through the parent links: an OR parent wins, an AND parent
+// evaluates its other child, and a state whose root wins becomes winning.
+// Parents not visited in this call do not matter: no state evaluated
+// depends on them.  A node goes from losing to winning at most once per
+// call.  The values are stamped with the call, so nothing is reset between
+// calls.
+//
+// The states and nodes that become winning are queued.  One call has three
+// stages:
+//   1.  With a closed part S of the seed (S is an attractor of the same
+//       player with the same or fewer excluded states, so no state outside
+//       S and the excluded states can be forced into S in one step): the
+//       backward search from the new part, the states winning at the start
+//       outside S.  A state can win only if it can move to a state outside
+//       S that wins.  Each queued state has its undecided predecessors
+//       evaluated, and each queued state or node has its parents
+//       re-checked; a state never evaluated has no successor outside S that
+//       won, so it cannot win.  A predecessor list (the graph's pred) holds
+//       every state whose MTBDD reaches the state, so a node shared by k
+//       MTBDDs counts k times and the lists can be much longer than the
+//       graph.  The entries scanned are bounded by the budget, the number
+//       of undecided states at the start, which stage 2 evaluates.  If the
+//       queue runs out within the budget, the attractor is complete.
+//   2.  Without a closed part, or past stage 1's budget: every undecided
+//       state not evaluated yet is evaluated.
+//   3.  The rest of the queue: parents re-checked only.
+//
+// SWA_ATTR_CHECK=1 also computes every attractor the original way (rounds
+// over the undecided states, each checked with bdd_mt_quantify_to_bool)
+// and aborts on a difference.
+// =========================================================================
+static const mtbdd_graph::Graph* global_graph = nullptr;
+
+// Work arrays per internal node of global_graph: val[i] is the node's value
+// in the current call iff stamp[i] == call.  Per state: evaluated[s] ==
+// call iff state s was evaluated in the current call.
+struct AttrWork {
+    std::vector<uint32_t> stamp;
+    std::vector<uint8_t> val;
+    std::vector<uint32_t> evaluated;
+    uint32_t call = 0;
+    std::vector<unsigned> queue;   // kept between calls to reuse its memory
+};
+static AttrWork* global_attr_work = nullptr;
+static bool global_attr_check = false;
+
+// The value of node x for player p in the current call, evaluated top-down
+// (short-circuit) if x was not visited in this call yet.  The recursion
+// depth is bounded by the number of BDD variables.
+static bool node_value(int x, unsigned p, const std::vector<bool>& winning,
+                       unsigned long& steps)
+{
+    if (x == mtbdd_graph::kTrue)
+        return true;
+    if (x == mtbdd_graph::kFalse)
+        return false;
+    const mtbdd_graph::Graph& g = *global_graph;
+    if ((unsigned) x < g.n)
+        return winning[x];
+    const unsigned i = x - g.n;
+    AttrWork& W = *global_attr_work;
+    if (W.stamp[i] == W.call)
+        return W.val[i] != 0;
+    ++steps;
+    const bool r = g.owner[i] == p     // p chooses: an OR node
+        ? (node_value(g.lo[i], p, winning, steps) || node_value(g.hi[i], p, winning, steps))
+        : (node_value(g.lo[i], p, winning, steps) && node_value(g.hi[i], p, winning, steps));
+    W.stamp[i] = W.call;
+    W.val[i] = r;
+    return r;
+}
+
+// Evaluates state s from its root if it is undecided, at most once per call
+// (stages 1 and 2); if it wins, it becomes winning and is queued.  Inlined,
+// like recheck_parents: as calls, they made the attractors 5-10% slower.
+[[gnu::always_inline]] static inline void evaluate_once(
+    unsigned s, unsigned p, std::vector<bool>& winning,
+    const std::vector<bool>& is_excluded, unsigned long& evals, unsigned long& steps)
+{
+    AttrWork& W = *global_attr_work;
+    if (winning[s] || is_excluded[s] || W.evaluated[s] == W.call)
+        return;
+    W.evaluated[s] = W.call;
+    ++evals;
+    if (node_value(global_graph->root[s], p, winning, steps)) {
+        winning[s] = true;
+        TRACE(CLR_DIM "  attractor: state " << s << " now winning" CLR_RESET "\n");
+        W.queue.push_back(s);
+    }
+}
+
+// Stage 1: evaluates the predecessors of state x if their list fits in the
+// budget, which it then reduces; returns false, evaluating nothing, if it
+// does not fit.
+static bool evaluate_predecessors(unsigned x, size_t& budget, unsigned p,
+                                  std::vector<bool>& winning,
+                                  const std::vector<bool>& is_excluded,
+                                  unsigned long& evals, unsigned long& steps)
+{
+    const mtbdd_graph::Graph& g = *global_graph;
+    const unsigned b = g.pred_begin[x], e = g.pred_begin[x + 1];
+    if (e - b > budget)
+        return false;
+    budget -= e - b;
+    for (unsigned k = b; k < e; ++k)
+        evaluate_once(g.pred[k], p, winning, is_excluded, evals, steps);
+    return true;
+}
+
+// Stage 2: evaluates every undecided state not evaluated yet in this call.
+static void evaluate_undecided(std::vector<bool>& winning,
+                               const std::vector<bool>& is_excluded, unsigned p,
+                               unsigned long& evals, unsigned long& steps)
+{
+    for (unsigned s = 0; s < global_graph->n; ++s)
+        evaluate_once(s, p, winning, is_excluded, evals, steps);
+}
+
+// Re-checks the parents of node id `child`, which became winning, that were
+// found losing in this call (stages 1 and 3); those that win are queued.
+[[gnu::always_inline]] static inline void recheck_parents(
+    unsigned child, unsigned p, std::vector<bool>& winning,
+    const std::vector<bool>& is_excluded, unsigned long& steps)
+{
+    const mtbdd_graph::Graph& g = *global_graph;
+    AttrWork& W = *global_attr_work;
+    const unsigned n = g.n;
+    for (unsigned parent_pos = g.par_begin[child]; parent_pos < g.par_begin[child + 1];
+         ++parent_pos) {
+        const unsigned parent = g.par[parent_pos];
+        if (parent < n) {
+            // A root link: parent is a state whose root is child, its only
+            // child in the graph.  child has just won, so parent wins (unless
+            // it is excluded) without further checks.
+            if (winning[parent] || is_excluded[parent])
+                continue;
+            winning[parent] = true;
+            TRACE(CLR_DIM "  attractor: state " << parent << " now winning" CLR_RESET "\n");
+            W.queue.push_back(parent);
+            continue;
+        }
+        const unsigned parent_idx = parent - n;   // in lo, hi, owner, stamp, val
+        if (W.stamp[parent_idx] != W.call || W.val[parent_idx])
+            continue;                   // not visited, or winning already
+        ++steps;
+        if (g.owner[parent_idx] != p) {   // AND: the other child too
+            const int other_child = g.lo[parent_idx] == (int) child
+                ? g.hi[parent_idx] : g.lo[parent_idx];
+            if (!node_value(other_child, p, winning, steps))
+                continue;
+        }
+        W.val[parent_idx] = 1;
+        W.queue.push_back(parent);
+    }
+}
+
+// Stages 1-3 above: adds player p's attractor to `winning`.  `fresh`: the
+// new part (stage 1), or null without a closed part.
+static void attractor_fixpoint(std::vector<bool>& winning,
+                               const std::vector<bool>& is_excluded, unsigned p,
+                               const std::vector<unsigned>* fresh,
+                               unsigned long& evals, unsigned long& steps)
+{
+    const mtbdd_graph::Graph& g = *global_graph;
+    AttrWork& W = *global_attr_work;
+    if (++W.call == UINT32_MAX) {
+        std::fill(W.stamp.begin(), W.stamp.end(), 0);
+        std::fill(W.evaluated.begin(), W.evaluated.end(), 0);
+        W.call = 1;
+    }
+    const unsigned n = g.n;
+    // Node ids (states or internal nodes) that became winning; queue[0..qi)
+    // are done.
+    std::vector<unsigned>& queue = W.queue;
+    queue.clear();
+    size_t qi = 0;
+
+    // 1. The backward search from the new part, within the budget.
+    //    `complete`: the queue ran out within the budget.
+    bool complete = false;
+    if (fresh) {
+        assert(g.pred_begin.size() == n + 1);   // build_predecessors() was called
+        size_t budget = 0;
+        for (unsigned s = 0; s < n; ++s)
+            budget += !winning[s] && !is_excluded[s];
+        queue = *fresh;
+        for (; qi < queue.size(); ++qi) {
+            const unsigned x = queue[qi];
+            if (x < n && !evaluate_predecessors(x, budget, p, winning, is_excluded,
+                                                evals, steps))
+                break;                      // past the budget
+            recheck_parents(x, p, winning, is_excluded, steps);
+        }
+        complete = qi == queue.size();
+    }
+
+    // 2. Without a closed part, or past the budget: every undecided state.
+    if (!complete)
+        evaluate_undecided(winning, is_excluded, p, evals, steps);
+
+    // 3. The rest of the queue: parents re-checked only.
+    for (; qi < queue.size(); ++qi)
+        recheck_parents(queue[qi], p, winning, is_excluded, steps);
+}
+
+// The original computation, for SWA_ATTR_CHECK: rounds over the undecided
+// states, each checked with bdd_mt_quantify_to_bool, until a round adds
+// nothing.
+static void attractor_rounds(const spot::mtdswa_ptr& mtdswa,
+                             const HierarchicalChecker& hc,
+                             std::vector<bool>& winning,
+                             const std::vector<bool>& is_excluded, int player)
+{
+    // is_winning_terminal_with_acc reads these.
+    global_is_winning = &winning;
+    global_is_excluded = &is_excluded;
+    global_hierarchical_checker = &hc;
+    global_current_player = player;
+    bddExtCache cache;
+    bdd_extcache_init(&cache, size_estimate_unary(mtdswa), false);
+    bdd_mt_quantify_prepare(player == 0 ? global_controllable_bdd
+                                        : global_inverted_controllable_bdd);
+    const unsigned nroots = mtdswa->num_roots();
+    int iteration = 0;
+    bool has_changed;
+    do {
+        has_changed = false;
+        for (unsigned i = 0; i < nroots; ++i) {
+            if (winning[i] || is_excluded[i])
+                continue;
+            if (bdd_mt_quantify_to_bool(mtdswa->states[i], is_winning_terminal_with_acc,
+                                        &cache, iteration)) {
+                has_changed = true;
+                winning[i] = true;
+            }
+        }
+        ++iteration;
+    } while (has_changed);
+    bdd_extcache_done(&cache);
+}
+
+// The attractor of `seed` for current_player, with the states of `excluded`
+// never winning.  `closed`, if given, is a part of the seed that is already
+// an attractor of current_player with the same or fewer excluded states;
+// only the predecessors of the other states winning at the start, and of
+// the states that win, are evaluated (stage 1 above).
 StateSet attractor_states_swa(
     const spot::mtdswa_ptr& mtdswa,
     const HierarchicalChecker& hc,
-    const std::vector<std::string>& controllable_var_names,
     const StateSet& seed,
     const StateSet& excluded,
-    const int current_player
+    const int current_player,
+    const StateSet* closed = nullptr
 ) {
     TRACE(CLR_DIM "attractor(" << fmt_player(current_player)
           << CLR_DIM << ", w_acc=" << fmt_marks(hc.get_ordered_marks())
@@ -203,81 +467,65 @@ StateSet attractor_states_swa(
           << ", excluded=" << fmt_set(excluded) << ")" CLR_RESET "\n");
 
     const auto attr_t0 = SwaClock::now();
-    unsigned long quantify_calls = 0;
 
-    bddExtCache cache;
-    bdd_extcache_init(&cache, size_estimate_unary(mtdswa), false);
-    int iteration = 0;
-
-    unsigned nroots = mtdswa->num_roots();
+    const unsigned nroots = mtdswa->num_roots();
     std::vector<bool> winning(nroots, false);
-    global_is_winning = &winning;
-    global_hierarchical_checker = &hc;
-    global_current_player = current_player;
-    global_mtdswa = &mtdswa;
 
-    // Build fast lookup for excluded states
     std::vector<bool> is_excluded(nroots, false);
     for (unsigned s : excluded)
         is_excluded[s] = true;
-    global_is_excluded = &is_excluded;
 
-    // Use precomputed BDD variables
-    bdd quantified_vars = (current_player == 0)
-        ? global_controllable_bdd
-        : global_inverted_controllable_bdd;
-
-    bdd_mt_quantify_prepare(quantified_vars);
-
-    for (unsigned i = 0; i < nroots; ++i) {
-        if (is_excluded[i])
-            continue;
-
-        const auto& mark = (*global_mtdswa)->colors[i];
-        bool acc_win = global_hierarchical_checker->check(mark, global_current_player);
-
-        if (seed.count(i) > 0 || acc_win)
-            winning[i] = true;
+    std::vector<bool> in_closed;
+    if (closed) {
+        in_closed.assign(nroots, false);
+        for (unsigned s : *closed)
+            in_closed[s] = true;
     }
 
-    bool has_changed;
-    do {
-        has_changed = false;
-        for (unsigned i = 0; i < nroots; ++i) {
-            if (winning[i] || is_excluded[i])
-                continue;
-            bdd b = mtdswa->states[i];
+    // Winning from the start: the seed and the states whose colors win.
+    // Those outside the closed part are the new part, for stage 1.
+    for (unsigned s : seed)
+        if (!is_excluded[s])
+            winning[s] = true;
+    std::vector<unsigned> fresh;
+    for (unsigned i = 0; i < nroots; ++i) {
+        if (is_excluded[i]
+            || !(winning[i] || hc.check(mtdswa->colors[i], current_player)))
+            continue;
+        winning[i] = true;
+        if (closed && !in_closed[i])
+            fresh.push_back(i);
+    }
 
-            // For controllable variables, we can choose the winning path
-            // For uncontrollable variables, we need all paths to be winning
-            ++quantify_calls;
-            if (bdd_mt_quantify_to_bool(b, is_winning_terminal_with_acc, &cache, iteration)) {
-                has_changed = true;
-                winning[i] = true;
-                TRACE(CLR_DIM "  attractor iter " << iteration
-                      << ": state " << i << " now winning" CLR_RESET "\n");
-            }
+    std::vector<bool> reference;
+    if (global_attr_check)
+        reference = winning;
+
+    unsigned long evals = 0, steps = 0;
+    attractor_fixpoint(winning, is_excluded, current_player,
+                       closed ? &fresh : nullptr, evals, steps);
+
+    if (global_attr_check) {
+        attractor_rounds(mtdswa, hc, reference, is_excluded, current_player);
+        if (reference != winning) {
+            std::cerr << "SWA_ATTR_CHECK: the attractor differs from the original computation\n";
+            std::abort();
         }
-
-        ++iteration;
-    } while (has_changed);
-
-    bdd_extcache_done(&cache);
+    }
 
     StateSet winning_states;
-    for (unsigned i = 0; i < nroots; ++i) {
-        if (winning[i]) {
+    winning_states.reserve(std::count(winning.begin(), winning.end(), true));
+    for (unsigned i = 0; i < nroots; ++i)
+        if (winning[i])
             winning_states.insert(i);
-        }
-    }
 
     TRACE(CLR_DIM "  attractor result = " << fmt_set(winning_states)
-          << " (" << iteration << " iters)" CLR_RESET "\n");
+          << " (" << evals << " states evaluated)" CLR_RESET "\n");
     if (global_stats) {
         global_stats->attractor_ms += ms_since(attr_t0);
         global_stats->attractor_calls += 1;
-        global_stats->attractor_rounds += iteration;
-        global_stats->quantify_calls += quantify_calls;
+        global_stats->attractor_evals += evals;
+        global_stats->attractor_steps += steps;
     }
     return winning_states;
 }
@@ -375,7 +623,6 @@ restart:
             W[0] = attractor_states_swa(
                     *global_mtdswa,
                     hc_prime,
-                    *global_controllable_var_names,
                     w_partition,
                     l_partition,  // excluded: states already marked as losing
                     w_player
@@ -413,7 +660,6 @@ restart:
                     StateSet L = attractor_states_swa(
                         *global_mtdswa,
                         hc_double_prime,
-                        *global_controllable_var_names,
                         l_partition,
                         W[2*j],  // excluded: states already marked as winning
                         l_player  // switch player
@@ -450,7 +696,6 @@ restart:
                 W[2*j + 2] = attractor_states_swa(
                     *global_mtdswa,
                     hc_prime,
-                    *global_controllable_var_names,
                     W[2*j + 1],
                     l_partition,  // excluded: states already marked as losing
                     w_player
@@ -467,7 +712,6 @@ restart:
                 l_partition = attractor_states_swa(
                     *global_mtdswa,
                     hc,
-                    *global_controllable_var_names,
                     new_l_seed,
                     w_partition,  // excluded: states already marked as winning
                     l_player
@@ -589,10 +833,10 @@ restart:
             W[0] = attractor_states_swa(
                 *global_mtdswa,
                 hc_prime,
-                *global_controllable_var_names,
                 w_partition,
                 l_partition,  // excluded: states already marked as losing
-                w_player
+                w_player,
+                &w_partition  // closed: an attractor of w_player already
             );
             TRACE("  W[0] = " << fmt_set(W[0]) << "\n");
 
@@ -616,10 +860,10 @@ restart:
                     StateSet L = attractor_states_swa(
                         *global_mtdswa,
                         hc_double_prime,
-                        *global_controllable_var_names,
                         l_partition,
                         W[2*j],  // excluded: states already marked as winning
-                        l_player
+                        l_player,
+                        &l_partition  // closed: an attractor of l_player already
                     );
                     TRACE("    L = " << fmt_set(L) << "\n");
 
@@ -643,10 +887,10 @@ restart:
                 W[2*j + 2] = attractor_states_swa(
                     *global_mtdswa,
                     hc_prime,
-                    *global_controllable_var_names,
                     W[2*j + 1],
                     l_partition,  // excluded: states already marked as losing
-                    w_player
+                    w_player,
+                    &W[2*j]  // closed: W[2j] is an attractor; W[2j+1] contains it
                 );
                 TRACE("  W[" << 2*j+2 << "] = " << fmt_set(W[2*j + 2]) << "\n");
             }
@@ -659,10 +903,10 @@ restart:
                 l_partition = attractor_states_swa(
                     *global_mtdswa,
                     hc,
-                    *global_controllable_var_names,
                     new_l_seed,
                     w_partition,  // excluded: states already marked as winning
-                    l_player
+                    l_player,
+                    &l_partition  // closed: an attractor of l_player already
                 );
                 TRACE(CLR_RED CLR_BOLD "  RESTART" CLR_RESET
                       " l_partition = " << fmt_set(l_partition)
@@ -731,7 +975,6 @@ SolveAutEL_swa(
 
     global_aut = &aut;
     global_atomic_prop = &(aut->ap());
-    global_controllable_var_names = &controllable_vars_names;
     std::vector<std::string> inverted_controllable_var_names = get_inverted_variable_names_swa(
         controllable_vars_names,
         aut->ap()
@@ -765,6 +1008,24 @@ SolveAutEL_swa(
     st.build_ms = ms_since(t0);
     st.mtdswa_roots = mtdswa->num_roots();
 
+    // The MTBDDs as one graph: the attractors run on it, and the feasible
+    // tree takes its successor lists from it.
+    t0 = SwaClock::now();
+    mtbdd_graph::Graph graph(mtdswa, global_controllable_bdd,
+                             global_inverted_controllable_bdd);
+    AttrWork attr_work;
+    attr_work.stamp.assign(graph.m, 0);
+    attr_work.val.assign(graph.m, 0);
+    attr_work.evaluated.assign(graph.n, 0);
+    global_graph = &graph;
+    global_attr_work = &attr_work;
+    {
+        const char* check = std::getenv("SWA_ATTR_CHECK");
+        global_attr_check = check && std::string(check) != "0";
+    }
+    st.graph_ms = ms_since(t0);
+    st.graph_nodes = graph.m;
+
     StateSet aut_states;
     for (unsigned i = 0; i < mtdswa->num_roots(); ++i) {
         aut_states.insert(i);
@@ -783,7 +1044,9 @@ SolveAutEL_swa(
         zl_tree = std::make_unique<spot::zielonka_tree>(acc);
         st.tree_nodes = zl_tree->nodes_.size();
     } else {
-        ftree = std::make_unique<feasible::FeasibleTree>(mtdswa, acc);
+        std::vector<std::vector<unsigned>> succ_lists = graph.successors();
+        graph.build_predecessors(succ_lists);   // for the attractors' stage 1
+        ftree = std::make_unique<feasible::FeasibleTree>(mtdswa, acc, std::move(succ_lists));
     }
     st.tree_ms = ms_since(t0);
     // The accepting player is the one who benefits from the acceptance
@@ -836,5 +1099,7 @@ SolveAutEL_swa(
 
     st.total_ms = ms_since(total_t0);
     global_stats = nullptr;
+    global_graph = nullptr;
+    global_attr_work = nullptr;
     return result;
 }

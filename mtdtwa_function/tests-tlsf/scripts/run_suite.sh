@@ -108,7 +108,7 @@ function pos(name) { x = num(name); return x < 0 ? 0 : x }   # missing -> 0
     if (mok && (bvd == "Yes" || bvd == "No") && bvd != v("mtdswa"))
       bdis = bdis sprintf("  %s  mtdswa=%s  %s=%s  same_aut=%s\n", v("file"), v("mtdswa"), b, bvd, v(b "_same_aut"))
     if (mok && bs == "ok" && v(b "_same_aut") == "yes") {
-      ms_ = pos("m_sbacc_ms") + pos("m_setup_ms") + pos("m_build_ms") + pos("m_tree_ms") + pos("m_solve_ms")
+      ms_ = pos("m_sbacc_ms") + pos("m_setup_ms") + pos("m_build_ms") + pos("m_graph_ms") + pos("m_tree_ms") + pos("m_solve_ms")
       bs_ = pos(b "_solver_ms")
       bn[b]++; bsm[b] += ms_; bsb[b] += bs_
       blr[b] += log((ms_ < 0.01 ? 0.01 : ms_) / (bs_ < 0.01 ? 0.01 : bs_))
@@ -136,7 +136,7 @@ function pos(name) { x = num(name); return x < 0 ? 0 : x }   # missing -> 0
     if (m >= 100 || l >= 100) { nb++; smb += m; slb += l; lrb += log(mm / ll); if (m < l) mfastb++ }
     # The two parts separately: translation, and the game part after it.
     mtr = pos("m_translate_ms"); ltr = pos("l_trans_ms")
-    mg = pos("m_sbacc_ms") + pos("m_setup_ms") + pos("m_build_ms") + pos("m_tree_ms") + pos("m_solve_ms")
+    mg = pos("m_sbacc_ms") + pos("m_setup_ms") + pos("m_build_ms") + pos("m_graph_ms") + pos("m_tree_ms") + pos("m_solve_ms")
     lg = pos("l_split_ms") + pos("l_todpa_ms") + pos("l_solve_ms")
     smt += mtr; slt += ltr; smg += mg; slg += lg
     lrt += log((mtr < 0.01 ? 0.01 : mtr) / (ltr < 0.01 ? 0.01 : ltr))
@@ -145,7 +145,7 @@ function pos(name) { x = num(name); return x < 0 ? 0 : x }   # missing -> 0
   if (mok) {
     nm++
     mt["translate"] += pos("m_translate_ms"); mt["sbacc"] += pos("m_sbacc_ms")
-    mt["setup"] += pos("m_setup_ms"); mt["build"] += pos("m_build_ms")
+    mt["setup"] += pos("m_setup_ms"); mt["build"] += pos("m_build_ms"); mt["graph"] += pos("m_graph_ms")
     mt["tree"] += pos("m_tree_ms"); mt["solve"] += pos("m_solve_ms")
     mt["attractor"] += pos("m_attractor_ms"); mt["search"] += pos("m_search_ms"); mtot += pos("mtdswa_total_ms")
   }
@@ -199,9 +199,9 @@ END {
   if (bdis != "") printf "\nBACK-END DISAGREES WITH MTDSWA:\n%s", bdis
   if (nm > 0 && mtot > 0) {
     printf "\nWhere MTDSWA time goes (%d solved files, total %s):\n", nm, dur(mtot)
-    printf "  translate %5.1f%%  sbacc %5.1f%%  setup %5.1f%%  build %5.1f%%  tree %5.1f%%  solve %5.1f%% (attractors %5.1f%%, children search %5.1f%%)\n",
+    printf "  translate %5.1f%%  sbacc %5.1f%%  setup %5.1f%%  build %5.1f%%  graph %5.1f%%  tree %5.1f%%  solve %5.1f%% (attractors %5.1f%%, children search %5.1f%%)\n",
       pct(mt["translate"], mtot), pct(mt["sbacc"], mtot), pct(mt["setup"], mtot),
-      pct(mt["build"], mtot), pct(mt["tree"], mtot), pct(mt["solve"], mtot), pct(mt["attractor"], mtot),
+      pct(mt["build"], mtot), pct(mt["graph"], mtot), pct(mt["tree"], mtot), pct(mt["solve"], mtot), pct(mt["attractor"], mtot),
       pct(mt["search"], mtot)
   }
   if (nl > 0 && ltot > 0) {

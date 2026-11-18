@@ -305,6 +305,7 @@ int main(int argc, char const *argv[])
             print_time("mtdswa.sbacc", st.sbacc_ms);
             print_time("mtdswa.setup", st.setup_ms);
             print_time("mtdswa.build", st.build_ms);
+            print_time("mtdswa.graph", st.graph_ms);
             print_time("mtdswa.tree", st.tree_ms);
             print_time("mtdswa.solve", st.solve_ms);
             print_time("mtdswa.attractor", st.attractor_ms);
@@ -314,14 +315,15 @@ int main(int argc, char const *argv[])
             print_stat("mtdswa.aut_states", aut->num_states());
             print_stat("mtdswa.sbacc_states", st.sbacc_states);
             print_stat("mtdswa.mtdswa_roots", st.mtdswa_roots);
+            print_stat("mtdswa.graph_nodes", st.graph_nodes);
             print_stat("mtdswa.acc_sets", st.acc_sets);
             print_stat("mtdswa.tree", swa_tree_name(st.tree));
             print_stat("mtdswa.tree_nodes", st.tree_nodes);
             print_stat("mtdswa.searches", st.searches);
             print_stat("mtdswa.recursive_calls", st.recursive_calls);
             print_stat("mtdswa.attractor_calls", st.attractor_calls);
-            print_stat("mtdswa.attractor_rounds", st.attractor_rounds);
-            print_stat("mtdswa.quantify_calls", st.quantify_calls);
+            print_stat("mtdswa.attractor_evals", st.attractor_evals);
+            print_stat("mtdswa.attractor_steps", st.attractor_steps);
 
             if (!run_ltlsynt)
                 return 0;

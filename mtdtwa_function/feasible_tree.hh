@@ -29,13 +29,12 @@
 // The children are the maximal candidates.  max_opposite_cycles states the
 // invariant and why the search ends.
 //
-// The successor graph comes from the MTDSWA's MTBDDs: the successors of a
-// state are the terminals reachable from its root.
+// The successor lists of the states are given by the solver: the leaves
+// below each state's MTBDD root (mtbdd_graph::Graph::successors, from the
+// same traversal of the MTBDDs that builds the attractor's graph).
 #pragma once
-#include <bddx.h>
 #include <spot/twaalgos/mtdswa.hh>
 #include <algorithm>
-#include <iterator>
 #include <set>
 #include <unordered_map>
 #include <utility>
@@ -115,16 +114,14 @@ private:
 
 class FeasibleTree {
 public:
-    FeasibleTree(const spot::mtdswa_ptr& mt, const spot::acc_cond& acc)
-        : acc_(acc), subsets_(acc) {
+    // succ_lists: the sorted successor states of every state of mt.
+    FeasibleTree(const spot::mtdswa_ptr& mt, const spot::acc_cond& acc,
+                 std::vector<std::vector<unsigned>> succ_lists)
+        : acc_(acc), subsets_(acc), succ_(std::move(succ_lists)) {
         n_ = mt->num_roots();
-        succ_.resize(n_);
         col_.resize(n_);
-        std::unordered_map<int, std::vector<unsigned>> memo;
-        for (unsigned s = 0; s < n_; ++s) {
-            succ_[s] = terminals_of(mt->states[s].id(), memo);
+        for (unsigned s = 0; s < n_; ++s)
             col_[s] = mt->colors[s];
-        }
         in_stamp_.assign(n_, 0);
         t_index_.assign(n_, 0);
         t_low_.assign(n_, 0);
@@ -178,26 +175,6 @@ private:
         std::set<std::vector<unsigned>> seen;  // SCCs (sorted states) searched
         std::vector<mark> out;                 // the candidates
     };
-
-    // Sorted terminals below MTBDD node r; each node is computed once.
-    static const std::vector<unsigned>&
-    terminals_of(int r, std::unordered_map<int, std::vector<unsigned>>& memo) {
-        static const std::vector<unsigned> none;
-        if (r == 0 || r == 1)   // bddfalse/bddtrue: no successor state
-            return none;
-        if (auto it = memo.find(r); it != memo.end())
-            return it->second;
-        std::vector<unsigned> res;
-        if (bdd_is_terminal(r)) {
-            res.push_back(bdd_get_terminal(r));
-        } else {
-            const auto& a = terminals_of(bdd_low(r), memo);
-            const auto& b = terminals_of(bdd_high(r), memo);
-            res.reserve(a.size() + b.size());
-            std::set_union(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(res));
-        }
-        return memo.emplace(r, std::move(res)).first->second;
-    }
 
     // The colors that appear on the states of S.
     mark colors_of(const std::vector<unsigned>& S) const {

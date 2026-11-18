@@ -145,7 +145,7 @@ inside the process) together with where the time is spent:
 | | MTDSWA | ltlsynt |
 |---|---|---|
 | Comparable total | `translate` + `SolveAutEL_swa` | ltlsynt's own `total_time` (`--csv`) |
-| Parts | `translate` (LTL to deterministic automaton), `sbacc`, `setup`, `build` (MTDSWA), `tree` (successor graph for the feasible tree, or the Zielonka tree), `solve` (of which `attractor` and, for the feasible tree, `search`: computing children) | `trans`, `split`, `todpa`, `solve`, rest = simplification/decomposition/bypass |
+| Parts | `translate` (LTL to deterministic automaton), `sbacc`, `setup`, `build` (MTDSWA), `graph` (the MTBDDs as one graph, for the attractors), `tree` (successor lists for the feasible tree, taken from the graph, or the Zielonka tree), `solve` (of which `attractor` and, for the feasible tree, `search`: computing children) | `trans`, `split`, `todpa`, `solve`, rest = simplification/decomposition/bypass |
 | Not included | syfco, formula parsing, process start-up (reported separately) | the same |
 
 `SolveAutEL_swa` fills a `SwaSolveStats` (sub-times, sizes, attractor
@@ -199,6 +199,7 @@ mtdtwa_function/
 ├── solve_el_aut.cc/hh          Core EL game solver — MTDTWA backend (SolveAutEL)
 ├── solve_el_aut_swa.cc/hh      Core EL game solver — MTDSWA backend (SolveAutEL_swa)
 ├── feasible_tree.hh            Feasible tree: children from the cycles of the current trap
+├── mtbdd_graph.hh              The MTBDDs as one graph: attractors, successor lists
 ├── HierarchicalChecker.cc/hh   Acceptance condition checker
 ├── test.cc                     el_solver entry point
 ├── mtdtwa_attractor.cc         Attractor computation binary
@@ -228,7 +229,9 @@ mtdtwa_function/
 3. Recursively solve the Emerson-Lei game over a tree of color sets of alternating polarity:
    - **MTDTWA path**: the Zielonka tree of the acceptance condition (children of a color set: its maximal subsets of opposite polarity)
    - **MTDSWA path**: by default the *feasible tree* (`feasible_tree.hh`): the children of a color set C are the maximal color sets of opposite polarity that a cycle of the game can realize, i.e. the colors of SCCs among the states of the current trap whose colors lie within C. They are computed during solving, from the current trap, by an SCC search: an SCC whose colors D have C's polarity is searched again on its states whose colors lie within a maximal subset of D of opposite polarity (no Zielonka tree is built). The feasible tree is usually much smaller than the Zielonka tree. `SwaTree::Zielonka` (`--tree=zielonka`) uses Spot's Zielonka tree instead; both give the same winning set
-4. Compute attractors using BDD quantification — Player 0 (system) existentially quantifies over controllable variables, Player 1 (environment) over uncontrollable ones
+4. Compute attractors — Player 0 (system) chooses the controllable variables, Player 1 (environment) the uncontrollable ones:
+   - **MTDTWA path**: BDD quantification (existential over the player's variables, universal over the others), in rounds over all states until a round adds nothing
+   - **MTDSWA path**: on one explicit graph of the MTBDD nodes with parent links (`mtbdd_graph.hh`), built once per solve. Each undecided state is evaluated top-down at most once per call; after that, only the parents of a node that becomes winning are re-checked. When the seed is the previous attractor plus something new (always so in the feasible-tree recursion), only the predecessors of the new states and of the states that win are evaluated, up to a bound on the predecessor entries scanned (the number of undecided states), past which the rest is evaluated
 5. Return the set of winning states for Player 0
 
 ### MTDSWA sink handling
