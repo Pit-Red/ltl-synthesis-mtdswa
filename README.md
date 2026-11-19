@@ -146,9 +146,9 @@ inside the process) together with where the time is spent:
 
 | | MTDSWA | ltlsynt |
 |---|---|---|
-| Comparable total | `translate` + `SolveAutEL_swa` | ltlsynt's own `total_time` (`--csv`) |
-| Parts | `translate` (LTL to deterministic automaton), `sbacc`, `setup`, `build` (MTDSWA), `graph` (the MTBDDs as one graph, for the attractors), `tree` (successor lists for the feasible tree, taken from the graph, or the Zielonka tree), `solve` (of which `attractor` and, for the feasible tree, `search`: computing children) | `trans`, `split`, `todpa`, `solve`, rest = simplification/decomposition/bypass |
-| Not included | syfco, formula parsing, process start-up (reported separately) | the same |
+| Comparable total | `simplify` + `translate` + `SolveAutEL_swa` | ltlsynt's own `total_time` (`--csv`) |
+| Parts | `simplify` (ltlsynt's formula simplification, see below), `translate` (LTL to deterministic automaton), `sbacc`, `setup`, `build` (MTDSWA), `graph` (the MTBDDs as one graph, for the attractors), `tree` (successor lists for the feasible tree, taken from the graph, or the Zielonka tree), `solve` (of which `attractor` and, for the feasible tree, `search`: computing children) | `trans`, `split`, `todpa`, `solve`, rest = simplification/decomposition/bypass |
+| Not included | syfco, formula parsing, BuDDy's initialization, process start-up (reported separately) | the same |
 
 `SolveAutEL_swa` fills a `SwaSolveStats` (sub-times, sizes, attractor
 counts) when given a pointer to one. `run_suite.sh` writes all parts to
@@ -160,6 +160,18 @@ different Spot settings: ltlsynt uses `simul=0,tls-impl=1,wdba-minimize=2`
 (faster, larger automata), MTDSWA Spot's defaults.
 `tlsf_runner --trans-opts='simul=0,tls-impl=1,wdba-minimize=2'` (or
 `run_suite.sh -T '...'`) gives MTDSWA ltlsynt's settings.
+
+Before translating, ltlsynt simplifies the formula (its defaults
+`--polarity=yes --global-equivalence=yes`): a proposition that occurs with
+one polarity only is fixed (an input to the value worse for the system, an
+output to the better one), and of literals that the formula's top-level
+invariants make equivalent only one is kept (an output may become a copy of
+an input).  This preserves realizability.  `tlsf_runner` and `bench_runner`
+apply the same simplification (`tests-common/prepare_spec.hh`,
+Spot's `realizability_simplifier`) to the formula MTDSWA and the back-ends
+translate; `--no-simplify` (`run_suite.sh -S`) translates it as given.
+ltlsynt also splits a specification into output-disjoint parts
+(`--decompose`); the runners do not.
 
 #### Back-ends on the same automaton
 

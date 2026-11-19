@@ -1,5 +1,6 @@
 #include "extract_tlsf_info.hh"
 #include "../solve_el_aut_swa.hh"
+#include "../tests-common/prepare_spec.hh"
 #include <spot/tl/parse.hh>
 #include <spot/twaalgos/dot.hh>
 #include <spot/twaalgos/translate.hh>
@@ -146,10 +147,15 @@ static void print_usage(const char* prog) {
         "                            --no-ltlsynt)\n"
         "  --tree=NAME               tree the MTDSWA solver recurses over:\n"
         "                            feasible (default) or zielonka\n"
+        "  --no-simplify             translate the formula as given; by default\n"
+        "                            it is first simplified as ltlsynt does\n"
+        "                            (--polarity, --global-equivalence; MTDSWA\n"
+        "                            and the back-ends)\n"
         "  --png                     write img/zl_tree.png\n"
         "\n"
         "Timing (wall clock, ms, in-process):\n"
-        "  time.mtdswa.total_ms = translate + sbacc + setup + build + tree + solve.\n"
+        "  time.mtdswa.total_ms = simplify + translate + sbacc + setup + build\n"
+        "    + graph + tree + solve.\n"
         "    It excludes syfco and formula parsing (reported separately), as\n"
         "    ltlsynt's own total excludes process start-up and parsing.\n"
         "  time.ltlsynt.total_ms is ltlsynt's self-reported total_time (--csv).\n"
@@ -169,10 +175,12 @@ int main(int argc, char const *argv[])
     std::string trans_opts;
     std::string backend = "mtdswa";
     std::string tree_name = "feasible";
+    bool simplify = true;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--png") png = true;
         else if (a == "--no-ltlsynt") run_ltlsynt = false;
+        else if (a == "--no-simplify") simplify = false;
         else if (a == "--ltlsynt-only") run_mtdswa = false;
         else if (a.rfind("--ltlsynt-timeout=", 0) == 0)
             ltlsynt_timeout = std::stoul(a.substr(18));
@@ -226,18 +234,36 @@ int main(int argc, char const *argv[])
             //   Mealy: inputs first (environment moves, then system answers)
             //   Moore: outputs first (system commits, then environment moves)
             t0 = Clock::now();
+            spot::formula f = spot::parse_formula(info.ltl);
+            // Creating the BDD dictionary initializes BuDDy (bdd_init, about
+            // 2.5 ms) if nothing has yet.  ltlsynt does so before its timer
+            // starts (its synthesis_info is made in main), so this is done
+            // here, outside the totals, and not in the first timed step (the
+            // simplification).
             spot::bdd_dict_preorder dict;
+            double parse_ms = ms_since(t0);
+
+            // ltlsynt's preprocessing (tests-common/prepare_spec.hh).
+            PreparedSpec spec = prepare_spec(f, info.inputs, info.mealy_semantics, simplify);
+            f = spec.f;
+            const double simplify_ms = spec.simplify_ms;
+            if (simplify)
+                std::cout << "Simplified: " << spec.removed << " propositions removed"
+                          << (spec.removed ? " (" + spec.mapping + ")" : "") << "\n";
+
+            t0 = Clock::now();
             std::unordered_set<spot::formula> come_first;
             for (const std::string& s : info.mealy_semantics ? info.inputs : info.outputs)
                 come_first.insert(spot::formula::ap(s));
-
-            spot::formula f = spot::parse_formula(info.ltl);
             f.traverse([&](const spot::formula& g) {
                 if (g.is(spot::op::ap) && come_first.count(g))
                     dict.register_proposition(g);
                 return false;
             });
-            print_time("mtdswa.parse", ms_since(t0));
+            parse_ms += ms_since(t0);
+            print_time("mtdswa.parse", parse_ms);
+            print_time("mtdswa.simplify", simplify_ms);
+            print_stat("mtdswa.simplify_removed", spec.removed);
 
             // Translator options (spot::option_map syntax).  By default
             // Spot's defaults; ltlsynt itself uses simul=0,tls-impl=1.
@@ -285,7 +311,7 @@ int main(int argc, char const *argv[])
                 print_time((k + ".solve").c_str(), r.solve_ms);
                 const double solver = r.paritize_ms + r.split_ms + r.solve_ms;
                 print_time((k + ".solver").c_str(), solver);
-                print_time((k + ".total").c_str(), translate_ms + solver);
+                print_time((k + ".total").c_str(), simplify_ms + translate_ms + solver);
                 print_stat((k + ".parity_states").c_str(), r.parity_states);
                 print_stat((k + ".parity_colors").c_str(), r.parity_colors);
                 print_stat((k + ".game_states").c_str(), r.game_states);
@@ -311,7 +337,7 @@ int main(int argc, char const *argv[])
             print_time("mtdswa.attractor", st.attractor_ms);
             print_time("mtdswa.search", st.search_ms);
             print_time("mtdswa.solver", st.total_ms);
-            print_time("mtdswa.total", translate_ms + st.total_ms);
+            print_time("mtdswa.total", simplify_ms + translate_ms + st.total_ms);
             print_stat("mtdswa.aut_states", aut->num_states());
             print_stat("mtdswa.sbacc_states", st.sbacc_states);
             print_stat("mtdswa.mtdswa_roots", st.mtdswa_roots);

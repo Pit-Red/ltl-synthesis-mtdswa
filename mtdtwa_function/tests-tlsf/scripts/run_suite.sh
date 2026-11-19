@@ -3,7 +3,7 @@
 # side under the same time and memory limit, and summarize correctness,
 # timing, and where the time is spent.
 #
-# Usage: run_suite.sh [-j JOBS] [-t SECS] [-m MB] [-o OUTDIR] [-L OPTS] [-T OPTS] [-B LIST] [-z TREE] [-r] PATH...
+# Usage: run_suite.sh [-j JOBS] [-t SECS] [-m MB] [-o OUTDIR] [-L OPTS] [-T OPTS] [-B LIST] [-z TREE] [-S] [-r] PATH...
 #   PATH     .tlsf files or directories (searched recursively)
 #   -j JOBS  files processed in parallel (default 4).  Keep JOBS * MB below
 #            the RAM size.  For timing comparisons keep JOBS well below the
@@ -22,6 +22,9 @@
 #            Mealy specs only.
 #   -z TREE  tree the MTDSWA solver recurses over: feasible (default) or
 #            zielonka
+#   -S       translate the formulas as given (MTDSWA and -B back-ends); by
+#            default they are first simplified as ltlsynt does (--polarity,
+#            --global-equivalence)
 #   -r       require every file to MATCH (for sanity suites): timeouts and
 #            inconclusive results also count as failures
 #
@@ -34,13 +37,13 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 RUNNER=${TLSF_RUNNER:-$here/../../tlsf_runner}
-JOBS=4; TMO=120; MEM=2500; OUT=tlsf_results; REQUIRE_ALL=0; LOPTS=""; TOPTS=""; BACKENDS=""; TREE=""
+JOBS=4; TMO=120; MEM=2500; OUT=tlsf_results; REQUIRE_ALL=0; LOPTS=""; TOPTS=""; BACKENDS=""; TREE=""; SIMPLIFY=""
 
-usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
-while getopts "j:t:m:o:L:T:B:z:rh" opt; do
+usage() { sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+while getopts "j:t:m:o:L:T:B:z:Srh" opt; do
   case $opt in
     j) JOBS=$OPTARG ;; t) TMO=$OPTARG ;; m) MEM=$OPTARG ;;
-    o) OUT=$OPTARG ;; L) LOPTS=$OPTARG ;; T) TOPTS=$OPTARG ;; B) BACKENDS=$OPTARG ;; z) TREE=$OPTARG ;;
+    o) OUT=$OPTARG ;; L) LOPTS=$OPTARG ;; T) TOPTS=$OPTARG ;; B) BACKENDS=$OPTARG ;; z) TREE=$OPTARG ;; S) SIMPLIFY=no ;;
     r) REQUIRE_ALL=1 ;; *) usage ;;
   esac
 done
@@ -75,12 +78,12 @@ for p in "$@"; do
   fi
 done > "$list"
 total=$(wc -l < "$list")
-echo "Running $total files, $JOBS in parallel, ${TMO}s / ${MEM}MB per side${LOPTS:+, ltlsynt $LOPTS}${TOPTS:+, translator $TOPTS}${BACKENDS:+, back-ends $BACKENDS}${TREE:+, tree $TREE} -> $OUT"
+echo "Running $total files, $JOBS in parallel, ${TMO}s / ${MEM}MB per side${LOPTS:+, ltlsynt $LOPTS}${TOPTS:+, translator $TOPTS}${BACKENDS:+, back-ends $BACKENDS}${TREE:+, tree $TREE}${SIMPLIFY:+, formulas not simplified} -> $OUT"
 
 # Simple job pool; each job appends one row (short appends are atomic).
 while IFS=$'\t' read -r name file; do
   while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
-  bash "$here/run_one.sh" "$RUNNER" "$OUT/logs" "$TMO" "$MEM" "$name" "$file" "$LOPTS" "$TOPTS" "$BACKENDS" "$TREE" >> "$results" &
+  bash "$here/run_one.sh" "$RUNNER" "$OUT/logs" "$TMO" "$MEM" "$name" "$file" "$LOPTS" "$TOPTS" "$BACKENDS" "$TREE" "$SIMPLIFY" >> "$results" &
 done < "$list"
 wait
 
@@ -144,6 +147,7 @@ function pos(name) { x = num(name); return x < 0 ? 0 : x }   # missing -> 0
   }
   if (mok) {
     nm++
+    mt["simplify"] += pos("m_simplify_ms")
     mt["translate"] += pos("m_translate_ms"); mt["sbacc"] += pos("m_sbacc_ms")
     mt["setup"] += pos("m_setup_ms"); mt["build"] += pos("m_build_ms"); mt["graph"] += pos("m_graph_ms")
     mt["tree"] += pos("m_tree_ms"); mt["solve"] += pos("m_solve_ms")
@@ -199,8 +203,8 @@ END {
   if (bdis != "") printf "\nBACK-END DISAGREES WITH MTDSWA:\n%s", bdis
   if (nm > 0 && mtot > 0) {
     printf "\nWhere MTDSWA time goes (%d solved files, total %s):\n", nm, dur(mtot)
-    printf "  translate %5.1f%%  sbacc %5.1f%%  setup %5.1f%%  build %5.1f%%  graph %5.1f%%  tree %5.1f%%  solve %5.1f%% (attractors %5.1f%%, children search %5.1f%%)\n",
-      pct(mt["translate"], mtot), pct(mt["sbacc"], mtot), pct(mt["setup"], mtot),
+    printf "  simplify %5.1f%%  translate %5.1f%%  sbacc %5.1f%%  setup %5.1f%%  build %5.1f%%  graph %5.1f%%  tree %5.1f%%  solve %5.1f%% (attractors %5.1f%%, children search %5.1f%%)\n",
+      pct(mt["simplify"], mtot), pct(mt["translate"], mtot), pct(mt["sbacc"], mtot), pct(mt["setup"], mtot),
       pct(mt["build"], mtot), pct(mt["graph"], mtot), pct(mt["tree"], mtot), pct(mt["solve"], mtot), pct(mt["attractor"], mtot),
       pct(mt["search"], mtot)
   }

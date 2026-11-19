@@ -3,12 +3,15 @@
 # tab-separated result row.  Called by run_suite.sh; not meant to be used
 # directly.
 #
-# Usage: run_one.sh RUNNER LOGDIR TIMEOUT_SECS MEM_MB NAME FILE [LTLSYNT_OPTS [TRANS_OPTS [BACKENDS [TREE]]]]
+# Usage: run_one.sh RUNNER LOGDIR TIMEOUT_SECS MEM_MB NAME FILE [LTLSYNT_OPTS [TRANS_OPTS [BACKENDS [TREE [SIMPLIFY]]]]]
 #   BACKENDS: comma-separated subset of lar,acd: also run ltlsynt's back-ends
 #   (via Spot's library) on the same translated automaton, each as its own
 #   process with the same limits.  Their columns are "-" when not run.
 #   TREE: the tree the MTDSWA solver recurses over (tlsf_runner --tree):
 #   feasible (default) or zielonka.
+#   SIMPLIFY: "no" translates the formula as given (tlsf_runner
+#   --no-simplify), for MTDSWA and the back-ends; by default it is first
+#   simplified as ltlsynt does.
 #
 # The two sides run as separate processes, one after the other, each with
 # the same time limit (TIMEOUT_SECS) and memory limit (MEM_MB), so that a
@@ -18,7 +21,7 @@
 #
 # Output columns: see HEADER below (run_suite.sh prints the same header).
 
-HEADER='file	semantics	states	mtdswa	ltlsynt	result	mtdswa_status	ltlsynt_status	expected	mtdswa_phase	m_tree	mtdswa_total_ms	ltlsynt_total_ms	m_translate_ms	m_sbacc_ms	m_setup_ms	m_build_ms	m_graph_ms	m_tree_ms	m_solve_ms	m_attractor_ms	m_search_ms	m_syfco_ms	m_parse_ms	l_trans_ms	l_split_ms	l_todpa_ms	l_solve_ms	mtdswa_wall_s	ltlsynt_wall_s	sbacc_states	mtdswa_roots	graph_nodes	acc_sets	tree_nodes	searches	recursive_calls	attractor_calls	attractor_evals	attractor_steps	l_algo	l_subspecs	l_max_trans_states	l_max_game_states'
+HEADER='file	semantics	states	mtdswa	ltlsynt	result	mtdswa_status	ltlsynt_status	expected	mtdswa_phase	m_tree	mtdswa_total_ms	ltlsynt_total_ms	m_translate_ms	m_sbacc_ms	m_setup_ms	m_build_ms	m_graph_ms	m_tree_ms	m_solve_ms	m_attractor_ms	m_search_ms	m_syfco_ms	m_parse_ms	m_simplify_ms	l_trans_ms	l_split_ms	l_todpa_ms	l_solve_ms	mtdswa_wall_s	ltlsynt_wall_s	sbacc_states	mtdswa_roots	graph_nodes	acc_sets	tree_nodes	searches	recursive_calls	attractor_calls	attractor_evals	attractor_steps	simplify_removed	l_algo	l_subspecs	l_max_trans_states	l_max_game_states'
 for b in lar acd; do
   HEADER+=$(printf '\t%s' ${b}_verdict ${b}_status ${b}_same_aut ${b}_total_ms ${b}_solver_ms \
             ${b}_paritize_ms ${b}_split_ms ${b}_solve_ms ${b}_parity_states ${b}_parity_colors \
@@ -26,7 +29,8 @@ for b in lar acd; do
 done
 if [ "${1:-}" = "--header" ]; then printf '%s\n' "$HEADER"; exit 0; fi
 
-RUNNER=$1; LOGDIR=$2; TMO=$3; MEM_MB=$4; name=$5; f=$6; LOPTS=${7:-}; TOPTS=${8:-}; BACKENDS=${9:-}; TREE=${10:-}
+RUNNER=$1; LOGDIR=$2; TMO=$3; MEM_MB=$4; name=$5; f=$6; LOPTS=${7:-}; TOPTS=${8:-}; BACKENDS=${9:-}; TREE=${10:-}; SIMPLIFY=${11:-}
+NOSIMP=; [ "$SIMPLIFY" = no ] && NOSIMP=--no-simplify
 
 base=$LOGDIR/$(printf '%s' "$name" | sed 's|/|__|g')
 mlog=$base.mtdswa.log
@@ -37,7 +41,7 @@ now() { date +%s.%N; }
 t0=$(now)
 ( ulimit -v $((MEM_MB * 1024))
   timeout "$TMO" "$RUNNER" "$f" --no-ltlsynt ${TOPTS:+"--trans-opts=$TOPTS"} \
-      ${TREE:+"--tree=$TREE"} ) > "$mlog" 2>&1
+      ${TREE:+"--tree=$TREE"} $NOSIMP ) > "$mlog" 2>&1
 mrc=$?
 mwall=$(echo "$(now) - $t0" | bc)
 
@@ -99,7 +103,7 @@ row=(
   "$(val "$mlog" time.mtdswa.tree_ms)" "$(val "$mlog" time.mtdswa.solve_ms)"
   "$(val "$mlog" time.mtdswa.attractor_ms)" "$(val "$mlog" time.mtdswa.search_ms)"
   "$(val "$mlog" time.mtdswa.syfco_ms)"
-  "$(val "$mlog" time.mtdswa.parse_ms)"
+  "$(val "$mlog" time.mtdswa.parse_ms)" "$(val "$mlog" time.mtdswa.simplify_ms)"
   "$(val "$llog" time.ltlsynt.trans_ms)" "$(val "$llog" time.ltlsynt.split_ms)"
   "$(val "$llog" time.ltlsynt.todpa_ms)" "$(val "$llog" time.ltlsynt.solve_ms)"
   "$(printf '%.3f' "$mwall")" "$(printf '%.3f' "$lwall")"
@@ -109,6 +113,7 @@ row=(
   "$(val "$mlog" stat.mtdswa.searches)"
   "$(val "$mlog" stat.mtdswa.recursive_calls)" "$(val "$mlog" stat.mtdswa.attractor_calls)"
   "$(val "$mlog" stat.mtdswa.attractor_evals)" "$(val "$mlog" stat.mtdswa.attractor_steps)"
+  "$(val "$mlog" stat.mtdswa.simplify_removed)"
   "$(val "$llog" stat.ltlsynt.algo)" "$(val "$llog" stat.ltlsynt.subspecs)"
   "$(val "$llog" stat.ltlsynt.max_trans_states)" "$(val "$llog" stat.ltlsynt.max_game_states)"
 )
@@ -121,7 +126,7 @@ for b in lar acd; do
   esac
   blog=$base.$b.log
   ( ulimit -v $((MEM_MB * 1024))
-    timeout "$TMO" "$RUNNER" "$f" --backend=$b ${TOPTS:+"--trans-opts=$TOPTS"} ) > "$blog" 2>&1
+    timeout "$TMO" "$RUNNER" "$f" --backend=$b ${TOPTS:+"--trans-opts=$TOPTS"} $NOSIMP ) > "$blog" 2>&1
   brc=$?
   bv=$(grep -m1 "^Realizable ($b): " "$blog" | sed 's/.*: //')
   if grep -q "^Backend $b: not applicable" "$blog"; then bstat=n/a
