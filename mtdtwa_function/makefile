@@ -3,7 +3,8 @@
 # =============================================================================
 CXX      := g++
 SPOT_PREFIX ?= $(HOME)/.local
-CXXFLAGS := -std=c++17 -Wall -Wextra -O2 -I. -I$(SPOT_PREFIX)/include -MMD -MP
+# -DNDEBUG: no asserts (make debug and make sanitize keep them).
+CXXFLAGS := -std=c++17 -Wall -Wextra -O2 -DNDEBUG -I. -I$(SPOT_PREFIX)/include -MMD -MP
 LDFLAGS  := -L$(SPOT_PREFIX)/lib -Wl,-rpath,$(SPOT_PREFIX)/lib -L/usr/local/lib -L/opt/homebrew/lib
 LDLIBS   := -lspot -lbddx
 BUILD_DIR := build

@@ -33,6 +33,7 @@
 // below each state's MTBDD root (mtbdd_graph::Graph::successors, from the
 // same traversal of the MTBDDs that builds the attractor's graph).
 #pragma once
+#include "state_bits.hh"
 #include <spot/twaalgos/mtdswa.hh>
 #include <algorithm>
 #include <set>
@@ -129,12 +130,13 @@ public:
     }
 
     // The children of the feasible-tree node `node` (a set of colors) in the
-    // trap {v | in_trap[v]}.
-    std::vector<mark> children_in(const std::vector<char>& in_trap, mark node) {
+    // trap.
+    std::vector<mark> children_in(const StateBits& trap, mark node) {
         std::vector<unsigned> X;
-        for (unsigned v = 0; v < n_; ++v)
-            if (in_trap[v] && col_[v].subset(node))
+        trap.for_each([&](unsigned v) {
+            if (col_[v].subset(node))
                 X.push_back(v);
+        });
         Search s{acc_.accepting(node), {}, {}};
         if (!X.empty()) {
             // If the colors of X have the node's polarity, the search goes

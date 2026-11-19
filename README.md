@@ -66,6 +66,8 @@ make sanitize   # AddressSanitizer + UBSan build
 make clean      # Remove build artifacts
 ```
 
+`make all` defines `NDEBUG` (no asserts); `make debug` and `make sanitize` keep the asserts.
+
 This produces these binaries:
 
 | Binary | Description |
@@ -200,6 +202,7 @@ mtdtwa_function/
 ├── solve_el_aut_swa.cc/hh      Core EL game solver — MTDSWA backend (SolveAutEL_swa)
 ├── feasible_tree.hh            Feasible tree: children from the cycles of the current trap
 ├── mtbdd_graph.hh              The MTBDDs as one graph: attractors, successor lists
+├── state_bits.hh               Sets of states as bitsets, inside the MTDSWA solver
 ├── HierarchicalChecker.cc/hh   Acceptance condition checker
 ├── test.cc                     el_solver entry point
 ├── mtdtwa_attractor.cc         Attractor computation binary
