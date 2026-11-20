@@ -12,53 +12,78 @@
 #include <numeric>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include <spot/twa/twagraph.hh>
 #include <spot/twaalgos/translate.hh>
 #include <spot/tl/parse.hh>
 
-spot::twa_graph_ptr generate_automata(
-    const std::string& formula,
-    const std::vector<std::string>& inputs,
-    const std::vector<std::string>& outputs,
-    bool mealy_semantics=true,
-    double* translate_ms=nullptr,  // if set: time of trans.run() only
-    bool simplify=true,            // first simplify as ltlsynt does
-    double* simplify_ms=nullptr    // if set: time of the simplification
-) {
+// MTDSWA's pipeline on one formula, as in the TLSF runner
+// (tests-tlsf/test_tlsf.cc): ltlsynt's preprocessing (simplification and
+// decomposition into parts with disjoint outputs,
+// tests-common/prepare_spec.hh), then each part translated and solved
+// with SolveAutEL_swa, stopping at the first unrealizable part.
+struct SwaRun {
+    bool realizable = true;
+    double simplify_ms = 0, decompose_ms = 0;
+    double translate_ms = 0;      // trans.run() only, summed over the parts
+    unsigned parts = 0;
+    unsigned num_states = 0;      // summed over the parts translated
+    std::string acceptance;       // per part translated, separated by " ; "
+    SwaSolveStats st;             // summed over the parts solved
+};
+
+static SwaRun run_mtdswa(const std::string& formula,
+                         const std::vector<std::string>& inputs,
+                         const std::vector<std::string>& outputs,
+                         bool mealy_semantics, bool simplify, bool decompose,
+                         SwaTree tree)
+{
+    SwaRun r;
+    PreparedSpec spec = prepare_spec(spot::parse_formula(formula), inputs, outputs,
+                                     mealy_semantics, simplify, decompose);
+    r.simplify_ms = spec.simplify_ms;
+    r.decompose_ms = spec.decompose_ms;
+    r.parts = spec.parts.size();
+
+    // Turn order through the BDD variable order: Mealy registers the inputs
+    // first, Moore the outputs.  The parts share the dictionary.
     spot::bdd_dict_preorder dict;
     std::unordered_set<spot::formula> come_first;
-
-    if (mealy_semantics)
-        for (const std::string& s: inputs)
-            come_first.insert(spot::formula::ap(s));
-    else
-        for (const std::string& s: outputs)
-            come_first.insert(spot::formula::ap(s));
-
-    // ltlsynt's preprocessing (tests-common/prepare_spec.hh).
-    PreparedSpec spec = prepare_spec(spot::parse_formula(formula), inputs,
-                                     mealy_semantics, simplify);
-    spot::formula f = spec.f;
-    if (simplify_ms)
-        *simplify_ms = spec.simplify_ms;
-
-    f.traverse([&](const spot::formula& f) {
-        if (f.is(spot::op::ap) && (come_first.find(f) != come_first.end()))
-            dict.register_proposition(f);
-        return false;
-    });
+    for (const std::string& s : mealy_semantics ? inputs : outputs)
+        come_first.insert(spot::formula::ap(s));
+    for (SpecPart& part : spec.parts)   // traverse is not const
+        part.f.traverse([&](const spot::formula& f) {
+            if (f.is(spot::op::ap) && come_first.count(f))
+                dict.register_proposition(f);
+            return false;
+        });
 
     spot::translator trans(dict);
     trans.set_type(spot::postprocessor::Generic);
     trans.set_pref(spot::postprocessor::Deterministic | spot::postprocessor::Complete);
-    auto t0 = std::chrono::steady_clock::now();
-    spot::twa_graph_ptr aut = trans.run(f);
-    if (translate_ms)
-        *translate_ms = std::chrono::duration<double, std::milli>(
+    for (const SpecPart& part : spec.parts) {
+        auto t0 = std::chrono::steady_clock::now();
+        spot::twa_graph_ptr aut = trans.run(part.f);
+        r.translate_ms += std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
-    return aut;
+        r.num_states += aut->num_states();
+        std::ostringstream acc;
+        acc << aut->get_acceptance();
+        r.acceptance += (r.acceptance.empty() ? "" : " ; ") + acc.str();
+
+        // dtwa_to_mtdswa maps the initial state to root 0: the part is
+        // realizable iff state 0 is winning.
+        SwaSolveStats pst;
+        StateSet win = SolveAutEL_swa(aut, part.outputs, &pst, tree);
+        add_swa_stats(r.st, pst);
+        if (!win.count(0)) {
+            r.realizable = false;
+            break;
+        }
+    }
+    return r;
 }
 
 struct BenchResult {
@@ -70,7 +95,8 @@ struct BenchResult {
     // Comparable totals (wall clock, ms, measured in-process):
     //   ltlsynt_ms = ltlsynt's own total_time (from --csv): everything from
     //                the parsed formula to the verdict, incl. translation.
-    //   swa_ms     = simplification + translation (trans.run) + SolveAutEL_swa.
+    //   swa_ms     = simplification + decomposition + translation (trans.run)
+    //                + SolveAutEL_swa, summed over the parts.
     // Formula parsing and process start-up are excluded on both sides.
     // (Before 2026-11, swa_ms covered SolveAutEL_swa only; such CSVs have
     // the columns ltlsynt_ms/swa_ms instead of *_total_ms.)
@@ -78,6 +104,8 @@ struct BenchResult {
     double swa_ms = -1;
     double translate_ms = -1;
     double simplify_ms = 0;
+    double decompose_ms = 0;
+    unsigned parts = 0;
     SwaSolveStats swa;            // MTDSWA sub-timings and sizes
     LtlsyntCsv ltlsynt;           // ltlsynt sub-timings and sizes
     bool match = true;
@@ -96,15 +124,18 @@ static std::vector<std::string> split_csv(const std::string& s) {
 
 int main(int argc, char const *argv[])
 {
-    // --tree=feasible|zielonka and --no-simplify may appear anywhere; the
-    // rest is positional.
+    // --tree=feasible|zielonka, --no-simplify and --no-decompose may appear
+    // anywhere; the rest is positional.
     SwaTree tree = SwaTree::Feasible;
     bool simplify = true;
+    bool decompose = true;
     std::vector<const char*> args;
     for (int i = 0; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--no-simplify") {
             simplify = false;
+        } else if (a == "--no-decompose") {
+            decompose = false;
         } else if (a.rfind("--tree=", 0) != 0) {
             args.push_back(argv[i]);
         } else if (a == "--tree=zielonka") {
@@ -121,6 +152,7 @@ int main(int argc, char const *argv[])
         std::cerr << "Usage: " << argv[0]
                   << " <inputs> <outputs> <seed> <n_samples> [tree_size] [csv_output]"
                      " [--tree=feasible|zielonka] [--no-simplify]\n"
+                     "                   [--no-decompose]\n"
                   << "\n"
                   << "  <inputs>      Comma-separated input APs   (e.g. r1,r2)\n"
                   << "  <outputs>     Comma-separated output APs  (e.g. g1,g2)\n"
@@ -132,7 +164,10 @@ int main(int argc, char const *argv[])
                   << "                or zielonka\n"
                   << "  --no-simplify translate the formulas as given; by default they are\n"
                   << "                first simplified as ltlsynt does (--polarity,\n"
-                  << "                --global-equivalence)\n";
+                  << "                --global-equivalence)\n"
+                  << "  --no-decompose translate each formula as one; by default it is split\n"
+                  << "                into parts with disjoint outputs as ltlsynt does\n"
+                  << "                (--decompose), each part translated and solved on its own\n";
         return 1;
     }
 
@@ -185,9 +220,8 @@ int main(int argc, char const *argv[])
     // (tests-tlsf/scripts/run_suite.sh) runs both sides cold.
     if (!formulas.empty()) {
         try {
-            spot::twa_graph_ptr warm = generate_automata(
-                formulas.front(), synt_opts.inputs, synt_opts.outputs, true, nullptr, simplify);
-            (void) SolveAutEL_swa(warm, synt_opts.outputs, nullptr, tree);
+            (void) run_mtdswa(formulas.front(), synt_opts.inputs, synt_opts.outputs,
+                              true, simplify, decompose, tree);
         } catch (...) {
             // Ignore: the real run reports any error for this formula.
         }
@@ -219,23 +253,19 @@ int main(int argc, char const *argv[])
 
         br.ltlsynt = ltlsynt_res.stats;
 
-        // --- MTDSWA: translation + SolveAutEL_swa, timed in parts ---
+        // --- MTDSWA: preprocessing, translation, SolveAutEL_swa, timed in parts ---
         try {
-            spot::twa_graph_ptr automaton = generate_automata(
-                formula, synt_opts.inputs, synt_opts.outputs, true, &br.translate_ms,
-                simplify, &br.simplify_ms);
-            br.num_states = automaton->num_states();
-            {
-                std::ostringstream acc_ss;
-                acc_ss << automaton->get_acceptance();
-                br.acceptance = acc_ss.str();
-            }
-
-            StateSet w_partition_swa = SolveAutEL_swa(automaton, synt_opts.outputs, &br.swa, tree);
-            br.swa_ms = br.simplify_ms + br.translate_ms + br.swa.total_ms;
-
-            int starting_state = 0;
-            br.swa_realizable = w_partition_swa.count(starting_state) > 0;
+            SwaRun run = run_mtdswa(formula, synt_opts.inputs, synt_opts.outputs,
+                                    true, simplify, decompose, tree);
+            br.simplify_ms = run.simplify_ms;
+            br.decompose_ms = run.decompose_ms;
+            br.translate_ms = run.translate_ms;
+            br.parts = run.parts;
+            br.num_states = run.num_states;
+            br.acceptance = run.acceptance;
+            br.swa = run.st;
+            br.swa_ms = br.simplify_ms + br.decompose_ms + br.translate_ms + br.swa.total_ms;
+            br.swa_realizable = run.realizable;
 
             if (br.swa_realizable != br.ltlsynt_realizable) {
                 br.match = false;
@@ -257,6 +287,7 @@ int main(int argc, char const *argv[])
         if (!br.match) status_tag = "  *** MISMATCH ***";
 
         std::cout << "  states=" << br.num_states
+                  << (br.parts > 1 ? "  parts=" + std::to_string(br.parts) : "")
                   << "  ltlsynt=" << std::fixed << std::setprecision(1) << br.ltlsynt_ms << "ms"
                   << "  swa=" << br.swa_ms << "ms"
                   << "  speedup=" << std::setprecision(2) << speedup << "x"
@@ -269,9 +300,9 @@ int main(int argc, char const *argv[])
     // --- Write CSV ---
     // Timing columns are comparable totals and their parts; see BenchResult.
     std::ofstream csv(csv_path);
-    csv << "formula,num_states,acceptance,ltlsynt_realizable,swa_realizable,"
+    csv << "formula,num_states,parts,acceptance,ltlsynt_realizable,swa_realizable,"
         << "ltlsynt_total_ms,mtdswa_total_ms,speedup,"
-        << "m_simplify_ms,m_translate_ms,m_sbacc_ms,m_setup_ms,m_build_ms,m_graph_ms,m_tree_ms,m_solve_ms,"
+        << "m_simplify_ms,m_decompose_ms,m_translate_ms,m_sbacc_ms,m_setup_ms,m_build_ms,m_graph_ms,m_tree_ms,m_solve_ms,"
         << "m_attractor_ms,"
         << "m_search_ms,"
         << "l_trans_ms,l_split_ms,l_todpa_ms,l_solve_ms,"
@@ -290,6 +321,7 @@ int main(int argc, char const *argv[])
         const LtlsyntCsv& l = r.ltlsynt;
         csv << "\"" << escaped << "\","
             << r.num_states << ","
+            << r.parts << ","
             << "\"" << r.acceptance << "\","
             << (r.ltlsynt_realizable ? "true" : "false") << ","
             << (r.swa_realizable ? "true" : "false") << ","
@@ -298,7 +330,7 @@ int main(int argc, char const *argv[])
             << r.swa_ms << ","
             << std::setprecision(4) << speedup << ","
             << std::setprecision(3)
-            << r.simplify_ms << "," << r.translate_ms << "," << w.sbacc_ms << "," << w.setup_ms << ","
+            << r.simplify_ms << "," << r.decompose_ms << "," << r.translate_ms << "," << w.sbacc_ms << "," << w.setup_ms << ","
             << w.build_ms << "," << w.graph_ms << "," << w.tree_ms << "," << w.solve_ms << ","
             << w.attractor_ms << "," << w.search_ms << ","
             << l.ms("sum_trans_time") << "," << l.ms("sum_split_time") << ","
@@ -352,7 +384,8 @@ int main(int argc, char const *argv[])
 
         std::cout << std::fixed << std::setprecision(2);
         std::cout << "Realizable:        " << realizable_count << "/" << results.size() << "\n";
-        std::cout << "\n--- Timing (ms, comparable: ltlsynt total_time vs. simplification + translation + SolveAutEL_swa) ---\n";
+        std::cout << "\n--- Timing (ms, comparable: ltlsynt total_time vs. simplification + decomposition\n"
+                     "    + translation + SolveAutEL_swa) ---\n";
         std::cout << "                   ltlsynt        swa\n";
         std::cout << "  Total:      " << std::setw(10) << ltlsynt_total
                   << "  " << std::setw(10) << swa_total << "\n";
@@ -377,11 +410,11 @@ int main(int argc, char const *argv[])
                   << std::setprecision(2) << ltlsynt_total / swa_total << "x\n";
 
         // Where the time goes, summed over all non-error formulas.
-        double sf = 0, tr = 0, sb = 0, se = 0, bu = 0, gr = 0, zi = 0, so = 0, at = 0, sr = 0;
+        double sf = 0, dc = 0, tr = 0, sb = 0, se = 0, bu = 0, gr = 0, zi = 0, so = 0, at = 0, sr = 0;
         double lt = 0, ls = 0, lp = 0, lv = 0;
         for (const auto& r : results) {
             if (r.error) continue;
-            sf += r.simplify_ms; tr += r.translate_ms; sb += r.swa.sbacc_ms; se += r.swa.setup_ms;
+            sf += r.simplify_ms; dc += r.decompose_ms; tr += r.translate_ms; sb += r.swa.sbacc_ms; se += r.swa.setup_ms;
             bu += r.swa.build_ms; gr += r.swa.graph_ms; zi += r.swa.tree_ms;
             so += r.swa.solve_ms;
             at += r.swa.attractor_ms; sr += r.swa.search_ms;
@@ -392,6 +425,7 @@ int main(int argc, char const *argv[])
         auto pct = [](double a, double b) { return b > 0 ? 100.0 * a / b : 0.0; };
         std::cout << std::setprecision(1)
                   << "\nWhere MTDSWA time goes:  simplify " << pct(sf, swa_total)
+                  << "%  decompose " << pct(dc, swa_total)
                   << "%  translate " << pct(tr, swa_total)
                   << "%  sbacc " << pct(sb, swa_total) << "%  setup " << pct(se, swa_total)
                   << "%  build " << pct(bu, swa_total) << "%  graph " << pct(gr, swa_total)

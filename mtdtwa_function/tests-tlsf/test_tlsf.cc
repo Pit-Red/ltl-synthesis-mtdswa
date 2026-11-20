@@ -151,11 +151,19 @@ static void print_usage(const char* prog) {
         "                            it is first simplified as ltlsynt does\n"
         "                            (--polarity, --global-equivalence; MTDSWA\n"
         "                            and the back-ends)\n"
-        "  --png                     write img/zl_tree.png\n"
+        "  --no-decompose            translate the formula as one; by default it\n"
+        "                            is split into parts with disjoint outputs,\n"
+        "                            as ltlsynt does (--decompose), each part\n"
+        "                            translated and solved on its own (MTDSWA and\n"
+        "                            the back-ends)\n"
+        "  --png                     write img/zl_tree.png (of the first part)\n"
         "\n"
         "Timing (wall clock, ms, in-process):\n"
-        "  time.mtdswa.total_ms = simplify + translate + sbacc + setup + build\n"
-        "    + graph + tree + solve.\n"
+        "  time.mtdswa.total_ms = simplify + decompose + translate + sbacc\n"
+        "    + setup + build + graph + tree + solve, each summed over the parts.\n"
+        "    Per-part sums are printed as running totals after each step (the\n"
+        "    last value of a key is the final one); stat.aut.* has one line per\n"
+        "    part.\n"
         "    It excludes syfco and formula parsing (reported separately), as\n"
         "    ltlsynt's own total excludes process start-up and parsing.\n"
         "  time.ltlsynt.total_ms is ltlsynt's self-reported total_time (--csv).\n"
@@ -176,11 +184,13 @@ int main(int argc, char const *argv[])
     std::string backend = "mtdswa";
     std::string tree_name = "feasible";
     bool simplify = true;
+    bool decompose = true;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--png") png = true;
         else if (a == "--no-ltlsynt") run_ltlsynt = false;
         else if (a == "--no-simplify") simplify = false;
+        else if (a == "--no-decompose") decompose = false;
         else if (a == "--ltlsynt-only") run_mtdswa = false;
         else if (a.rfind("--ltlsynt-timeout=", 0) == 0)
             ltlsynt_timeout = std::stoul(a.substr(18));
@@ -229,10 +239,6 @@ int main(int argc, char const *argv[])
         if (run_mtdswa) {
             print_time("mtdswa.syfco", syfco_ms);
 
-            // Turn order is encoded only through the BDD variable order:
-            // the player whose variables are registered first moves first.
-            //   Mealy: inputs first (environment moves, then system answers)
-            //   Moore: outputs first (system commits, then environment moves)
             t0 = Clock::now();
             spot::formula f = spot::parse_formula(info.ltl);
             // Creating the BDD dictionary initializes BuDDy (bdd_init, about
@@ -243,27 +249,40 @@ int main(int argc, char const *argv[])
             spot::bdd_dict_preorder dict;
             double parse_ms = ms_since(t0);
 
-            // ltlsynt's preprocessing (tests-common/prepare_spec.hh).
-            PreparedSpec spec = prepare_spec(f, info.inputs, info.mealy_semantics, simplify);
-            f = spec.f;
-            const double simplify_ms = spec.simplify_ms;
+            // ltlsynt's preprocessing (tests-common/prepare_spec.hh): the
+            // simplification and the decomposition into parts with disjoint
+            // outputs, each translated and solved on its own.
+            PreparedSpec spec = prepare_spec(f, info.inputs, info.outputs,
+                                             info.mealy_semantics, simplify, decompose);
             if (simplify)
                 std::cout << "Simplified: " << spec.removed << " propositions removed"
                           << (spec.removed ? " (" + spec.mapping + ")" : "") << "\n";
+            const size_t nparts = spec.parts.size();
+            if (decompose)
+                std::cout << "Decomposed: " << nparts << (nparts == 1 ? " part" : " parts") << "\n";
 
+            // Turn order is encoded only through the BDD variable order:
+            // the player whose variables are registered first moves first.
+            //   Mealy: inputs first (environment moves, then system answers)
+            //   Moore: outputs first (system commits, then environment moves)
+            // The parts share one dictionary, so this holds for all of them.
             t0 = Clock::now();
             std::unordered_set<spot::formula> come_first;
             for (const std::string& s : info.mealy_semantics ? info.inputs : info.outputs)
                 come_first.insert(spot::formula::ap(s));
-            f.traverse([&](const spot::formula& g) {
-                if (g.is(spot::op::ap) && come_first.count(g))
-                    dict.register_proposition(g);
-                return false;
-            });
+            for (SpecPart& part : spec.parts)   // traverse is not const
+                part.f.traverse([&](const spot::formula& g) {
+                    if (g.is(spot::op::ap) && come_first.count(g))
+                        dict.register_proposition(g);
+                    return false;
+                });
             parse_ms += ms_since(t0);
             print_time("mtdswa.parse", parse_ms);
-            print_time("mtdswa.simplify", simplify_ms);
+            print_time("mtdswa.simplify", spec.simplify_ms);
+            print_time("mtdswa.decompose", spec.decompose_ms);
             print_stat("mtdswa.simplify_removed", spec.removed);
+            print_stat("mtdswa.parts", nparts);
+            const double prep_ms = spec.simplify_ms + spec.decompose_ms;
 
             // Translator options (spot::option_map syntax).  By default
             // Spot's defaults; ltlsynt itself uses simul=0,tls-impl=1.
@@ -275,81 +294,123 @@ int main(int argc, char const *argv[])
             spot::translator trans(dict, &trans_om);
             trans.set_type(spot::postprocessor::Generic);
             trans.set_pref(spot::postprocessor::Deterministic | spot::postprocessor::Complete);
-            std::cout << "Translating...\n";
-            t0 = Clock::now();
-            spot::twa_graph_ptr aut = trans.run(f);
-            const double translate_ms = ms_since(t0);
-            print_time("mtdswa.translate", translate_ms);
 
-            std::cout << "Deterministic: " << aut->prop_universal() << "\n";
-            std::cout << "States: " << aut->num_states() << "\n";
-            std::cout << "Acceptance: " << aut->get_acceptance() << "\n";
-            // Separate processes (one per back-end) translate the same formula
-            // with the same settings; these let scripts check they got the
-            // same automaton.
-            print_stat("aut.states", aut->num_states());
-            print_stat("aut.edges", aut->num_edges());
-            print_stat("aut.colors", aut->num_sets());
+            const bool use_backend = backend != "mtdswa";
+            if (use_backend && !info.mealy_semantics) {
+                std::cout << "Backend " << backend << ": not applicable "
+                             "(Spot's games let the environment move first, i.e. "
+                             "Mealy; this spec is Moore)\n";
+                return 2;
+            }
+            const std::string bkey = backend == "acd" ? "acd" : "lar";
 
-            if (png)
-                save_zl_tree_png(aut);
-
-            if (backend != "mtdswa") {
-                if (!info.mealy_semantics) {
-                    std::cout << "Backend " << backend << ": not applicable "
-                                 "(Spot's games let the environment move first, i.e. "
-                                 "Mealy; this spec is Moore)\n";
-                    return 2;
+            // The parts one after the other, stopping at the first
+            // unrealizable one.  Times and sizes are printed as running
+            // totals after each step (scripts take the last value), so a
+            // run stopped by a limit still shows how far it got.
+            double translate_ms = 0;
+            unsigned aut_states = 0, max_part_states = 0;
+            SwaSolveStats st;          // MTDSWA, summed over the parts
+            ParityBackendRun bsum;     // back-end, summed over the parts
+            bool realizable = true;
+            for (size_t k = 0; k < nparts; ++k) {
+                const SpecPart& part = spec.parts[k];
+                if (nparts > 1) {
+                    std::cout << "Part " << k + 1 << "/" << nparts << ", outputs:";
+                    for (const std::string& o : part.outputs)
+                        std::cout << ' ' << o;
+                    std::cout << "\nPart formula: " << part.f << "\n";
                 }
-                const char* key = backend == "acd" ? "acd" : "lar";
-                std::cout << "Solving with " << (backend == "acd" ? "ACD" : "LAR") << "...\n";
-                ParityBackendRun r = run_parity_backend(aut, info.outputs, backend == "acd");
-                std::cout << "Realizable (" << key << "): " << (r.realizable ? "Yes" : "No") << "\n";
-                const std::string k = key;
-                print_time((k + ".paritize").c_str(), r.paritize_ms);
-                print_time((k + ".split").c_str(), r.split_ms);
-                print_time((k + ".solve").c_str(), r.solve_ms);
-                const double solver = r.paritize_ms + r.split_ms + r.solve_ms;
-                print_time((k + ".solver").c_str(), solver);
-                print_time((k + ".total").c_str(), simplify_ms + translate_ms + solver);
-                print_stat((k + ".parity_states").c_str(), r.parity_states);
-                print_stat((k + ".parity_colors").c_str(), r.parity_colors);
-                print_stat((k + ".game_states").c_str(), r.game_states);
-                print_stat((k + ".game_colors").c_str(), r.game_colors);
-                return 0;
+                std::cout << "Translating...\n";
+                t0 = Clock::now();
+                spot::twa_graph_ptr aut = trans.run(part.f);
+                translate_ms += ms_since(t0);
+                print_time("mtdswa.translate", translate_ms);
+
+                aut_states += aut->num_states();
+                max_part_states = std::max(max_part_states, aut->num_states());
+                std::cout << "Deterministic: " << aut->prop_universal() << "\n";
+                std::cout << "States: " << aut->num_states() << "\n";
+                std::cout << "Acceptance: " << aut->get_acceptance() << "\n";
+                // Separate processes (one per back-end) translate the same
+                // formulas with the same settings; these (one line per part)
+                // let scripts check they got the same automata.
+                print_stat("aut.states", aut->num_states());
+                print_stat("aut.edges", aut->num_edges());
+                print_stat("aut.colors", aut->num_sets());
+                print_stat("mtdswa.aut_states", aut_states);
+                print_stat("mtdswa.max_part_states", max_part_states);
+
+                if (png && k == 0)   // the first part only: one file name
+                    save_zl_tree_png(aut);
+
+                bool part_realizable;
+                if (use_backend) {
+                    std::cout << "Solving with " << (backend == "acd" ? "ACD" : "LAR") << "...\n";
+                    ParityBackendRun r = run_parity_backend(aut, part.outputs, backend == "acd");
+                    part_realizable = r.realizable;
+                    bsum.paritize_ms += r.paritize_ms;
+                    bsum.split_ms += r.split_ms;
+                    bsum.solve_ms += r.solve_ms;
+                    bsum.parity_states += r.parity_states;
+                    bsum.parity_colors = std::max(bsum.parity_colors, r.parity_colors);
+                    bsum.game_states += r.game_states;
+                    bsum.game_colors = std::max(bsum.game_colors, r.game_colors);
+                    print_time((bkey + ".paritize").c_str(), bsum.paritize_ms);
+                    print_time((bkey + ".split").c_str(), bsum.split_ms);
+                    print_time((bkey + ".solve").c_str(), bsum.solve_ms);
+                    const double solver = bsum.paritize_ms + bsum.split_ms + bsum.solve_ms;
+                    print_time((bkey + ".solver").c_str(), solver);
+                    print_time((bkey + ".total").c_str(), prep_ms + translate_ms + solver);
+                    print_stat((bkey + ".parity_states").c_str(), bsum.parity_states);
+                    print_stat((bkey + ".parity_colors").c_str(), bsum.parity_colors);
+                    print_stat((bkey + ".game_states").c_str(), bsum.game_states);
+                    print_stat((bkey + ".game_colors").c_str(), bsum.game_colors);
+                } else {
+                    // MTDTWA (SolveAutEL) is not used here: it has a known bug.
+                    // dtwa_to_mtdswa maps the initial state to root 0, so the
+                    // part is realizable iff state 0 is winning.
+                    std::cout << "Solving with MTDSWA...\n";
+                    SwaSolveStats pst;
+                    StateSet win = SolveAutEL_swa(aut, part.outputs, &pst, tree);
+                    part_realizable = win.count(0) > 0;
+                    add_swa_stats(st, pst);
+                    print_time("mtdswa.sbacc", st.sbacc_ms);
+                    print_time("mtdswa.setup", st.setup_ms);
+                    print_time("mtdswa.build", st.build_ms);
+                    print_time("mtdswa.graph", st.graph_ms);
+                    print_time("mtdswa.tree", st.tree_ms);
+                    print_time("mtdswa.solve", st.solve_ms);
+                    print_time("mtdswa.attractor", st.attractor_ms);
+                    print_time("mtdswa.search", st.search_ms);
+                    print_time("mtdswa.solver", st.total_ms);
+                    print_time("mtdswa.total", prep_ms + translate_ms + st.total_ms);
+                    print_stat("mtdswa.sbacc_states", st.sbacc_states);
+                    print_stat("mtdswa.mtdswa_roots", st.mtdswa_roots);
+                    print_stat("mtdswa.graph_nodes", st.graph_nodes);
+                    print_stat("mtdswa.acc_sets", st.acc_sets);
+                    print_stat("mtdswa.tree", swa_tree_name(st.tree));
+                    print_stat("mtdswa.tree_nodes", st.tree_nodes);
+                    print_stat("mtdswa.searches", st.searches);
+                    print_stat("mtdswa.recursive_calls", st.recursive_calls);
+                    print_stat("mtdswa.attractor_calls", st.attractor_calls);
+                    print_stat("mtdswa.attractor_evals", st.attractor_evals);
+                    print_stat("mtdswa.attractor_steps", st.attractor_steps);
+                }
+                if (!part_realizable) {
+                    realizable = false;
+                    if (nparts > 1)
+                        std::cout << "Part " << k + 1 << " is unrealizable\n";
+                    break;
+                }
             }
 
-            // MTDTWA (SolveAutEL) is not used here: it has a known bug.
-            // dtwa_to_mtdswa maps the initial state to root 0, so the
-            // specification is realizable iff state 0 is winning.
-            std::cout << "Solving with MTDSWA...\n";
-            SwaSolveStats st;
-            StateSet win = SolveAutEL_swa(aut, info.outputs, &st, tree);
-            swa_realizable = win.count(0) > 0;
+            if (use_backend) {
+                std::cout << "Realizable (" << bkey << "): " << (realizable ? "Yes" : "No") << "\n";
+                return 0;
+            }
+            swa_realizable = realizable;
             std::cout << "Realizable (mtdswa): " << (swa_realizable ? "Yes" : "No") << "\n";
-
-            print_time("mtdswa.sbacc", st.sbacc_ms);
-            print_time("mtdswa.setup", st.setup_ms);
-            print_time("mtdswa.build", st.build_ms);
-            print_time("mtdswa.graph", st.graph_ms);
-            print_time("mtdswa.tree", st.tree_ms);
-            print_time("mtdswa.solve", st.solve_ms);
-            print_time("mtdswa.attractor", st.attractor_ms);
-            print_time("mtdswa.search", st.search_ms);
-            print_time("mtdswa.solver", st.total_ms);
-            print_time("mtdswa.total", simplify_ms + translate_ms + st.total_ms);
-            print_stat("mtdswa.aut_states", aut->num_states());
-            print_stat("mtdswa.sbacc_states", st.sbacc_states);
-            print_stat("mtdswa.mtdswa_roots", st.mtdswa_roots);
-            print_stat("mtdswa.graph_nodes", st.graph_nodes);
-            print_stat("mtdswa.acc_sets", st.acc_sets);
-            print_stat("mtdswa.tree", swa_tree_name(st.tree));
-            print_stat("mtdswa.tree_nodes", st.tree_nodes);
-            print_stat("mtdswa.searches", st.searches);
-            print_stat("mtdswa.recursive_calls", st.recursive_calls);
-            print_stat("mtdswa.attractor_calls", st.attractor_calls);
-            print_stat("mtdswa.attractor_evals", st.attractor_evals);
-            print_stat("mtdswa.attractor_steps", st.attractor_steps);
 
             if (!run_ltlsynt)
                 return 0;

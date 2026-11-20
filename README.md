@@ -146,8 +146,8 @@ inside the process) together with where the time is spent:
 
 | | MTDSWA | ltlsynt |
 |---|---|---|
-| Comparable total | `simplify` + `translate` + `SolveAutEL_swa` | ltlsynt's own `total_time` (`--csv`) |
-| Parts | `simplify` (ltlsynt's formula simplification, see below), `translate` (LTL to deterministic automaton), `sbacc`, `setup`, `build` (MTDSWA), `graph` (the MTBDDs as one graph, for the attractors), `tree` (successor lists for the feasible tree, taken from the graph, or the Zielonka tree), `solve` (of which `attractor` and, for the feasible tree, `search`: computing children) | `trans`, `split`, `todpa`, `solve`, rest = simplification/decomposition/bypass |
+| Comparable total | `simplify` + `decompose` + `translate` + `SolveAutEL_swa`, summed over the parts | ltlsynt's own `total_time` (`--csv`) |
+| Parts | `simplify` (ltlsynt's formula simplification, see below), `decompose` (ltlsynt's decomposition, see below), `translate` (LTL to deterministic automaton), `sbacc`, `setup`, `build` (MTDSWA), `graph` (the MTBDDs as one graph, for the attractors), `tree` (successor lists for the feasible tree, taken from the graph, or the Zielonka tree), `solve` (of which `attractor` and, for the feasible tree, `search`: computing children) | `trans`, `split`, `todpa`, `solve`, rest = simplification/decomposition/bypass |
 | Not included | syfco, formula parsing, BuDDy's initialization, process start-up (reported separately) | the same |
 
 `SolveAutEL_swa` fills a `SwaSolveStats` (sub-times, sizes, attractor
@@ -170,8 +170,24 @@ an input).  This preserves realizability.  `tlsf_runner` and `bench_runner`
 apply the same simplification (`tests-common/prepare_spec.hh`,
 Spot's `realizability_simplifier`) to the formula MTDSWA and the back-ends
 translate; `--no-simplify` (`run_suite.sh -S`) translates it as given.
-ltlsynt also splits a specification into output-disjoint parts
-(`--decompose`); the runners do not.
+
+ltlsynt then splits the specification into parts with disjoint outputs
+(`--decompose`, on by default; Spot's `split_independent_formulas`): it
+rewrites the formula to expose a top-level conjunction (`G` and `X`
+distributed over `&`, `φ -> (a & b)` into `(φ -> a) & (φ -> b)`, and a
+top-level assume-guarantee implication split as in Finkbeiner et al.,
+NFM'21) and groups the conjuncts that share an output.  Each part is
+simplified again and solved on its own; the specification is realizable iff
+every part is, so the first unrealizable part decides.  The runners do the
+same (`tests-common/prepare_spec.hh`, harness code only: the solver gets
+one part at a time, with that part's outputs); `--no-decompose`
+(`run_suite.sh -D`) translates the formula as one.  With several parts the
+stage times and sizes are sums over the parts; `results.tsv` has the number
+of parts and the largest part's automaton (`parts`, `max_part_states`, as
+ltlsynt's `l_subspecs`, `l_max_trans_states`).  ltlsynt also decides some
+parts without translating them (its bypass for simple patterns, and its
+direct MTDSWA construction for obligations); the runners translate every
+part.
 
 #### Back-ends on the same automaton
 
