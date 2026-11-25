@@ -51,7 +51,7 @@ The project implements game-theoretic LTL synthesis using deterministic automata
 
 `SwaSolveStats`: `tree_ms` is the successor graph (feasible) or Spot's tree (Zielonka), outside `solve_ms`; `attractor_ms` and `search_ms` (children computations) are parts of `solve_ms`; `tree_nodes` counts the nodes of Spot's Zielonka tree (Zielonka) or the color sets whose maximal subsets of opposite polarity the search computed (feasible).
 
-`HierachicalChecker` (`HierachicalChecker.hh/cc`) — validates acceptance marks in the Emerson-Lei game. Maintains an ordered list of `(mark, player)` pairs; `check(mark, player)` returns true if the most relevant stored mark belongs to `player`.
+`HierarchicalChecker` (`HierarchicalChecker.hh/cc`) — validates acceptance marks in the Emerson-Lei game. Maintains an ordered list of `(mark, player)` pairs; `check(mark, player)` returns true if the most relevant stored mark belongs to `player`.
 
 ### Entry Points
 

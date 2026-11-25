@@ -1,7 +1,7 @@
 
 
 
-#include "HierachicalChecker.hh"
+#include "HierarchicalChecker.hh"
 #include "solve_el_aut.hh"
 
 #include <spot/twaalgos/zlktree.hh>
@@ -113,7 +113,7 @@ using ZlPtr = spot::zielonka_tree*;
 
 
 static std::vector<bool>* global_is_winning = nullptr;
-static const HierachicalChecker* global_hierarchical_checker = nullptr;
+static const HierarchicalChecker* global_hierarchical_checker = nullptr;
 static const spot::mtdtwa_ptr* global_mtdta = nullptr;
 static const StateSet* global_states = nullptr; // V
 static const std::vector<spot::formula>* global_atomic_prop = nullptr;
@@ -181,7 +181,7 @@ bdd variables_to_bdd(const spot::twa_graph_ptr& aut, const std::vector<std::stri
 
 StateSet attractor_states(
     const spot::mtdtwa_ptr& mtdta,
-    const HierachicalChecker& hc,
+    const HierarchicalChecker& hc,
     const std::vector<std::string>& controllable_var_names,
     const StateSet& seed,
     const StateSet& excluded,
@@ -301,7 +301,7 @@ SolveAutEL_t(
     StateSet& l_partition,
     ZlPtr zl_tree,
     unsigned int zl_node_idx, // index of the parent node
-    HierachicalChecker* hc,
+    const HierarchicalChecker& hc,
     const bool is_even
 )
 {
@@ -355,22 +355,18 @@ restart:
                   << " level=" << zl_node->level
                   << " colors=" << zl_node->colors << "\n");
 
-            StateSet L;
-
             // Reset fixed-point state for each sibling
             StateSetList W{1};
-            W[0] = difference_statesets(*global_states, l_partition);
             int j = 0;
 
             // Setting up f_prime
-            HierachicalChecker* hc_prime = hc->new_instance(zl_node_parent->colors.operator-(zl_node->colors), w_player);
-            struct HcGuard { HierachicalChecker* p; ~HcGuard() { delete p; } } hc_prime_guard{hc_prime};
+            const HierarchicalChecker hc_prime = hc.new_instance(zl_node_parent->colors.operator-(zl_node->colors), w_player);
 
             TRACE(CLR_MAGENTA "  initial attractor for " << fmt_player(w_player)
                   << CLR_RESET "\n");
             W[0] = attractor_states(
                     *global_mtdta,
-                    *hc_prime,
+                    hc_prime,
                     *global_controllable_var_names,
                     w_partition,
                     l_partition,  // excluded: states already marked as losing
@@ -405,13 +401,12 @@ restart:
                           << " colors=" << zl_child_node->colors << "\n");
 
                     // Setting up f_double_prime
-                    HierachicalChecker* hc_double_prime = hc_prime->new_instance(zl_node->colors.operator-(zl_child_node->colors));
-                    struct HcGuard2 { HierachicalChecker* p; ~HcGuard2() { delete p; } } hc_double_prime_guard{hc_double_prime};
+                    const HierarchicalChecker hc_double_prime = hc_prime.new_instance(zl_node->colors.operator-(zl_child_node->colors));
 
                     TRACE("    L-attractor for " << fmt_player(l_player) << "\n");
-                    L = attractor_states(
+                    StateSet L = attractor_states(
                         *global_mtdta,
-                        *hc_double_prime,
+                        hc_double_prime,
                         *global_controllable_var_names,
                         l_partition,
                         W[2*j],  // excluded: states already marked as winning
@@ -458,7 +453,7 @@ restart:
                 TRACE("  W-attractor for " << fmt_player(w_player) << "\n");
                 W[2*j + 2] = attractor_states(
                     *global_mtdta,
-                    *hc_prime,
+                    hc_prime,
                     *global_controllable_var_names,
                     W[2*j + 1],
                     l_partition,  // excluded: states already marked as losing
@@ -476,7 +471,7 @@ restart:
                 StateSet new_l_seed = union_statesets(l_partition, difference_statesets(*global_states, W[2*j]));
                 l_partition = attractor_states(
                     *global_mtdta,
-                    *hc,
+                    hc,
                     *global_controllable_var_names,
                     new_l_seed,
                     w_partition,  // excluded: states already marked as winning
@@ -586,7 +581,7 @@ SolveAutEL(
     global_states = &aut_states;
     ZlPtr zl_tree = new spot::zielonka_tree(aut->acc());
     global_accepting_player = zl_tree->is_even() ? 0 : 1;
-    HierachicalChecker* hc = new HierachicalChecker();
+    HierarchicalChecker hc;
     StateSet w_partition = {};
     StateSet l_partition = {};
 
@@ -627,7 +622,6 @@ SolveAutEL(
     if (!zl_tree->is_even())
         result = difference_statesets(aut_states, result);
 
-    delete hc;
     delete zl_tree;
     return result;
 }

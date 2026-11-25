@@ -1,5 +1,5 @@
-#ifndef HIERACHICALCHECKER_HH
-#define HIERACHICALCHECKER_HH
+#ifndef HIERARCHICALCHECKER_HH
+#define HIERARCHICALCHECKER_HH
 
 #include <spot/twa/acc.hh>
 #include <vector>
@@ -9,13 +9,13 @@
 using MarkPair = std::pair<spot::acc_cond::mark_t, int>;
 using OrderedMarkList = std::vector<MarkPair>;
 
-class HierachicalChecker {
+class HierarchicalChecker {
 public:
-    HierachicalChecker();                                              // default constructor
-    HierachicalChecker(const OrderedMarkList& initial_marks);           // constructor from set
+    HierarchicalChecker();                                              // default constructor
+    HierarchicalChecker(const OrderedMarkList& initial_marks);           // constructor from set
 
     bool check(const spot::acc_cond::mark_t& mark, int curr_player) const;
-    HierachicalChecker* new_instance(const spot::acc_cond::mark_t& mark, int starting_player = 0);
+    HierarchicalChecker new_instance(const spot::acc_cond::mark_t& mark, int starting_player = 0) const;
     OrderedMarkList get_ordered_marks() const { return ordered_marks_; }
     void print() const;
     void clear();

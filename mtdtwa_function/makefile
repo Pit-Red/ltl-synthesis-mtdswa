@@ -21,7 +21,7 @@ BIN_TREES       := tree_check    # check_trees.cc   – feasible vs Zielonka tre
 # =============================================================================
 # Sources
 # =============================================================================
-CORE_SRCS := solve_el_aut.cc solve_el_aut_swa.cc HierachicalChecker.cc
+CORE_SRCS := solve_el_aut.cc solve_el_aut_swa.cc HierarchicalChecker.cc
 
 SRCS_MAIN       := test.cc                              $(CORE_SRCS)
 SRCS_SYNTH      := tests-randltl/test_synth.cc          \

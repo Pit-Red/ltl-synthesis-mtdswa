@@ -60,7 +60,7 @@ struct SwaSolveStats {
  *   This avoids the bug where dtwa_to_mtdtwa collapses accepting
  *   sink states into bddtrue, bypassing the terminal callback.
  *   With mtdswa + sinks_as_states(), sinks become proper states
- *   with acceptance colors that the HierachicalChecker can evaluate.
+ *   with acceptance colors that the HierarchicalChecker can evaluate.
  *
  * @param aut
  *      A deterministic TWA (spot::twa_graph_ptr).

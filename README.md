@@ -7,7 +7,7 @@ Given an LTL specification and a partition of atomic propositions into controlla
 Two solver backends are available:
 
 - **MTDTWA** (`SolveAutEL`) — uses transition-based acceptance via `spot::dtwa_to_mtdtwa`
-- **MTDSWA** (`SolveAutEL_swa`) — uses state-based acceptance via `spot::dtwa_to_mtdswa`. The automaton is first converted from transition-based to state-based acceptance using `spot::sbacc()` (which moves acceptance marks from edges to states). This variant avoids a bug where `dtwa_to_mtdtwa` collapses accepting sink states into `bddtrue`, bypassing the terminal callback. With `mtdswa` + `sinks_as_states()`, sinks become proper states with acceptance colors that the `HierachicalChecker` can evaluate.
+- **MTDSWA** (`SolveAutEL_swa`) — uses state-based acceptance via `spot::dtwa_to_mtdswa`. The automaton is first converted from transition-based to state-based acceptance using `spot::sbacc()` (which moves acceptance marks from edges to states). This variant avoids a bug where `dtwa_to_mtdtwa` collapses accepting sink states into `bddtrue`, bypassing the terminal callback. With `mtdswa` + `sinks_as_states()`, sinks become proper states with acceptance colors that the `HierarchicalChecker` can evaluate.
 
 ## Prerequisites
 
@@ -199,7 +199,7 @@ mtdtwa_function/
 ├── solve_el_aut.cc/hh          Core EL game solver — MTDTWA backend (SolveAutEL)
 ├── solve_el_aut_swa.cc/hh      Core EL game solver — MTDSWA backend (SolveAutEL_swa)
 ├── feasible_tree.hh            Feasible tree: children from the cycles of the current trap
-├── HierachicalChecker.cc/hh    Acceptance condition checker
+├── HierarchicalChecker.cc/hh   Acceptance condition checker
 ├── test.cc                     el_solver entry point
 ├── mtdtwa_attractor.cc         Attractor computation binary
 ├── mtdtwa_attractor_lazy.cc    Lazy attractor variant
@@ -233,4 +233,4 @@ mtdtwa_function/
 
 ### MTDSWA sink handling
 
-The MTDSWA backend identifies accepting sink states (self-loop terminals whose color satisfies the acceptance condition) and treats them as absolute wins for the accepting player, bypassing the `HierachicalChecker`. This correctly handles cases where the MTDTWA backend would collapse such sinks into `bddtrue` and lose acceptance information.
+The MTDSWA backend identifies accepting sink states (self-loop terminals whose color satisfies the acceptance condition) and treats them as absolute wins for the accepting player, bypassing the `HierarchicalChecker`. This correctly handles cases where the MTDTWA backend would collapse such sinks into `bddtrue` and lose acceptance information.
