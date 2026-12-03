@@ -653,7 +653,7 @@ restart:
                           << fmt_set(W[2*j + 1]) << "\n");
 
                     if (W[2*j + 1] != W[2*j]) {
-                        TRACE("    " CLR_RED "W shrunk!" CLR_RESET
+                        TRACE("    " CLR_RED "W grew" CLR_RESET
                               " W[" << 2*j+1 << "] != W[" << 2*j
                               << "] -> break children loop\n");
                         break;
@@ -846,7 +846,7 @@ restart:
                     TRACE("    returned W[" << 2*j+1 << "] = "
                           << fmt_set(W[2*j + 1]) << "\n");
                     if (W[2*j + 1] != W[2*j]) {
-                        TRACE("    " CLR_RED "W shrunk!" CLR_RESET
+                        TRACE("    " CLR_RED "W grew" CLR_RESET
                               " -> break grandchildren loop\n");
                         break;
                     }
