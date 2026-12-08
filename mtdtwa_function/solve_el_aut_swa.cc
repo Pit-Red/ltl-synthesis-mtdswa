@@ -118,12 +118,9 @@ using ZlPtr = spot::zielonka_tree*;
 // Globals for BDD callback (same pattern as mtdtwa version)
 // =========================================================================
 static std::vector<bool>* global_is_winning = nullptr;
-static std::vector<bool>* global_is_losing = nullptr;
 static const HierarchicalChecker* global_hierarchical_checker = nullptr;
 static const spot::mtdswa_ptr* global_mtdswa = nullptr;
 static const StateBits* global_states = nullptr; // V
-static const std::vector<spot::formula>* global_atomic_prop = nullptr;
-static const std::vector<std::string>* global_inverted_controllable_var_names = nullptr;
 static const spot::twa_graph_ptr* global_aut = nullptr;
 static int global_current_player = 0;
 static std::vector<bool>* global_is_accepting_sink = nullptr;
@@ -903,16 +900,14 @@ std::vector<std::string> get_inverted_variable_names_swa(
     const std::vector<spot::formula>& atomic_prop
 ) {
     std::vector<std::string> inverted_names;
-
-        for (const auto& ap : *global_atomic_prop) {
-            std::string ap_str = ap.ap_name();
-            if (std::find(controllable_var_names.begin(),
-                          controllable_var_names.end(),
-                          ap_str) == controllable_var_names.end()) {
-                inverted_names.push_back(ap_str);
-            }
+    for (const auto& ap : atomic_prop) {
+        std::string ap_str = ap.ap_name();
+        if (std::find(controllable_var_names.begin(),
+                      controllable_var_names.end(),
+                      ap_str) == controllable_var_names.end()) {
+            inverted_names.push_back(ap_str);
         }
-
+    }
     return inverted_names;
 }
 
@@ -943,12 +938,10 @@ SolveAutEL_swa(
     t0 = SwaClock::now();
 
     global_aut = &aut;
-    global_atomic_prop = &(aut->ap());
     std::vector<std::string> inverted_controllable_var_names = get_inverted_variable_names_swa(
         controllable_vars_names,
         aut->ap()
     );
-    global_inverted_controllable_var_names = &inverted_controllable_var_names;
 
     // Precompute BDD variables once (avoids repeated register_proposition calls)
     global_controllable_bdd = variables_to_bdd_swa(aut, controllable_vars_names);
