@@ -1,0 +1,23 @@
+#!/bin/sh
+# LOG.md is append-only (see AGENTS.md): a commit may add text at the end of
+# LOG.md, but it may not change, remove or move anything already there.
+# This hook refuses commits that do.  It runs once the hooks are enabled:
+#   git config core.hooksPath .githooks
+
+# No LOG.md in HEAD (or no HEAD yet): nothing to protect.
+git cat-file -e HEAD:LOG.md 2>/dev/null || exit 0
+
+if ! git cat-file -e :LOG.md 2>/dev/null; then
+    echo "pre-commit: this commit deletes LOG.md, which is append-only (AGENTS.md)." >&2
+    exit 1
+fi
+
+# The staged LOG.md must start with HEAD's LOG.md, byte for byte.
+old_size=$(git cat-file -s HEAD:LOG.md)
+old_id=$(git rev-parse HEAD:LOG.md)
+prefix_id=$(git cat-file blob :LOG.md | head -c "$old_size" | git hash-object --stdin)
+if [ "$prefix_id" != "$old_id" ]; then
+    echo "pre-commit: this commit changes text already in LOG.md, which is append-only (AGENTS.md)." >&2
+    echo "Add a correction as a new entry at the end instead." >&2
+    exit 1
+fi
