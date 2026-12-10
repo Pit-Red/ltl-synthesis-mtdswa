@@ -85,6 +85,11 @@ bug.
   processes (`run_suite.sh` does all of this).
 - Preprocessing that ltlsynt does before solving (simplification,
   decomposition) belongs to the harness (`tests-common/`), not the solver.
+- When comparing with ltlsynt, leave out the files where ltlsynt solves
+  some or all parts without a game (obligation synthesis or its bypass;
+  `ltlsynt --verbose` shows them). Only the solvers are compared: Spot will
+  put the same shortcuts in front of MTDSWA. These files stay in the suite
+  for comparing MTDSWA with other versions of itself.
 - Quick checks use the 61 timing files. A full SYNTCOMP run (959 files,
   about 4 hours) is done only when the user asks.
 - Each experiment folder has a README.md: what was measured, with which
