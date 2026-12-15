@@ -133,3 +133,13 @@ solver, for the others the parity game solver.
 
 Refs: ../mtdswa-experiments/ltlsynt-syntcomp-a67f553/ (FINDINGS.md,
 compare_ltlsynt.py, per_file_645.tsv)
+
+## 2026-12-15 — Spot 2.17.1: the ltlsynt bugs that remain
+Spot updated to 2.17.1, the latest release. Two ltlsynt bugs remain, both
+on reversible-lane-u_pb_0_pe_ with SEMANTICS changed to Moore, which MTDSWA
+answers unrealizable. Converted to Mealy by syfco, it gets REALIZABLE from
+--algo=lar, whose own --verify rejects the strategy; acd (now the default)
+and sd answer UNREALIZABLE. Solved as a Moore game (--semantics=Moore, new
+in Spot 2.16), it gets REALIZABLE from --algo=sd, which crashes when it
+builds a strategy; lar and acd answer UNREALIZABLE.
+Refs: ../mtdswa-experiments/spot-2.17.1/
