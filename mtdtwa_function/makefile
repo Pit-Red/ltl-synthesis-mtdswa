@@ -4,7 +4,7 @@
 CXX      := g++
 SPOT_PREFIX ?= $(HOME)/.local
 # -DNDEBUG: no asserts (make debug and make sanitize keep them).
-CXXFLAGS := -std=c++17 -Wall -Wextra -O2 -DNDEBUG -I. -I$(SPOT_PREFIX)/include -MMD -MP
+CXXFLAGS := -std=c++20 -Wall -Wextra -O2 -DNDEBUG -I. -I$(SPOT_PREFIX)/include -MMD -MP
 LDFLAGS  := -L$(SPOT_PREFIX)/lib -Wl,-rpath,$(SPOT_PREFIX)/lib -L/usr/local/lib -L/opt/homebrew/lib
 LDLIBS   := -lspot -lbddx
 BUILD_DIR := build
@@ -147,7 +147,7 @@ tree-check: $(BIN_TREES)
 # Debug build  (rebuilds all objects with -g -O0)
 # =============================================================================
 .PHONY: debug
-debug: CXXFLAGS := -std=c++17 -Wall -Wextra -g -O0 -I. -I$(SPOT_PREFIX)/include -MMD -MP
+debug: CXXFLAGS := -std=c++20 -Wall -Wextra -g -O0 -I. -I$(SPOT_PREFIX)/include -MMD -MP
 debug: clean all
 
 # =============================================================================
@@ -157,7 +157,7 @@ debug: clean all
 #   ./synth_runner r1,r2 g1,g2 42 20
 # =============================================================================
 .PHONY: sanitize
-sanitize: CXXFLAGS := -std=c++17 -Wall -Wextra -g -O1 -I. -I$(SPOT_PREFIX)/include -MMD -MP \
+sanitize: CXXFLAGS := -std=c++20 -Wall -Wextra -g -O1 -I. -I$(SPOT_PREFIX)/include -MMD -MP \
                       -fsanitize=address,undefined -fno-omit-frame-pointer
 sanitize: LDFLAGS  := -L$(SPOT_PREFIX)/lib -Wl,-rpath,$(SPOT_PREFIX)/lib -L/usr/local/lib -L/opt/homebrew/lib \
                       -fsanitize=address,undefined

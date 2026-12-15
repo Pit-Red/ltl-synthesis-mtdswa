@@ -13,7 +13,7 @@ Two solver backends are available:
 
 | Dependency | Version | Purpose |
 |------------|---------|---------|
-| **g++** | C++17 support | Compiler |
+| **g++** | C++20 support | Compiler |
 | **[Spot](https://spot.lrde.epita.fr/install.html)** | >= 2.12 | Automata & LTL library (`libspot`, `libbddx`) |
 | **[syfco](https://github.com/reactive-systems/syfco)** | latest | TLSF specification parser (only needed for TLSF benchmarks) |
 | **Graphviz** | any | Automaton visualization (`dot` command, optional) |
@@ -50,7 +50,7 @@ sudo apt install libspot-dev
 
 ```bash
 # Both should resolve without errors
-echo '#include <spot/twa/twagraph.hh>' | g++ -std=c++17 -x c++ -c - -o /dev/null
+echo '#include <spot/twa/twagraph.hh>' | g++ -std=c++20 -x c++ -c - -o /dev/null
 echo 'int main(){}' | g++ -x c++ - -lspot -lbddx -o /dev/null
 ```
 

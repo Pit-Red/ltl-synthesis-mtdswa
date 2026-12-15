@@ -126,9 +126,10 @@ LtlsyntTlsfResult ltlsynt_tlsf_realizability(const std::string& tlsfFilePath,
     const std::string os = "mealy";
 
     // Same format ltlsynt --tlsf uses internally: `-f ltlxba -m fully`.
-    // It lowercases all signal names.  This matters because ltlsynt
-    // lowercases the names given to --ins/--outs but NOT the names in the
-    // formula, so an uppercase AP would silently match neither list.
+    // It lowercases all signal names, so the lists given to ltlsynt below
+    // are lowercased too.  (ltlsynt before Spot 2.17 lowercased the names
+    // given to --ins/--outs but not the names in the formula, so an
+    // uppercase AP silently matched neither list.)
     const std::string syfco_cmd = "syfco -f ltlxba -m fully -os " + os +
                                   " \"" + tlsfFilePath + "\"";
     try {
