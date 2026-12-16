@@ -143,3 +143,13 @@ and sd answer UNREALIZABLE. Solved as a Moore game (--semantics=Moore, new
 in Spot 2.16), it gets REALIZABLE from --algo=sd, which crashes when it
 builds a strategy; lar and acd answer UNREALIZABLE.
 Refs: ../mtdswa-experiments/spot-2.17.1/
+
+## 2026-12-16 — The two ltlsynt bugs reported to Spot
+The two bugs of the 2026-12-15 entry, reduced to small formulas and
+reported as Spot issues #682 (lar) and #683 (sd). lar: (!d & GFd &
+G(x -> !b) & G(y -> !Xc) & G(b | Xc | Xa) & (GFb -> GFc)) -> (GXa & GF!x &
+GF!y), ins a,b,c,d, outs x,y; the game lar builds is already wrong. sd
+with --semantics=Moore: GF(x <-> b), ins b, outs x. The crash shows only
+on the full file, attached to #683.
+Refs: https://gitlab.lre.epita.fr/spot/spot/-/work_items/682 and 683;
+../mtdswa-experiments/spot-2.17.1/minimize/
